@@ -367,7 +367,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.2.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.3.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -375,6 +375,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.11.3**: Give ground vehicles the weapon-mount facing link that the native aim/fire controller requires, so they fire after deploying.
 * **v0.11.2**: Fill ground slots in configured order so added designs replace Runner instead of sharing the city with it.
 * **v0.11.1**: Seat configured ground defenses on the terrain with their gear deployed, and run the native AA gun controller for wheeled and legged vehicles.
 * **v0.11.0**: Added `garrisons.ground` so stock and custom ground designs can fill existing city ground-defense slots and match the precombat preview.

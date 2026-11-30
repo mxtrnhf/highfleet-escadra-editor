@@ -51,7 +51,7 @@
 
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use patchy::{Condition, PatchSession, ProcessModule, ReturnType, Trampoline};
@@ -63,11 +63,11 @@ use crate::native::{
     ground_defense_slot_count, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
     init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
     lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
-    lookup_design_strength, mark_first_matching_ship_as_prize, push_game_string, read_checked,
-    resolve_ship_library_for_name, seat_ground_defense, truncate_game_string_vec,
-    CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT,
-    LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET,
-    PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
+    lookup_design_strength, mark_first_matching_ship_as_prize, prepare_ground_defense_ai,
+    push_game_string, read_checked, resolve_ship_library_for_name, seat_ground_defense,
+    truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2,
+    FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
+    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -662,6 +662,8 @@ unsafe fn install_ground_defense_hooks(
     tramp.jump_if(Condition::Equal, skip);
     tramp.bytes(&[0x48, 0x83, 0xbb, 0x88, 0, 0, 0, 0]); // CMP QWORD PTR [RBX+0x88],0 (missing bridge)
     tramp.jump_if(Condition::Equal, skip);
+    tramp.bytes(&[0x48, 0x8b, 0xcb]); // MOV RCX,RBX
+    tramp.absolute_call(prepare_ground_defense_ai_callback as *const ());
     tramp.absolute_jump(resolve(AI_GROUND_FIRE_RVA)?);
     tramp.bind(skip).map_err(|e| e.to_string())?;
     tramp.absolute_jump(resolve(AI_GROUND_RETURN_RVA)?);
@@ -669,6 +671,22 @@ unsafe fn install_ground_defense_hooks(
         .detour_trampoline(site, 6, tramp)
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+static GROUND_AI_LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn prepare_ground_defense_ai_callback(creature: *mut crate::native::Creature) {
+    if catch_unwind(AssertUnwindSafe(|| prepare_ground_defense_ai(creature))).is_err() {
+        report_hook_panic("ground defense weapon control");
+        return;
+    }
+    if GROUND_AI_LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
+        let facing = read_checked::<usize>(
+            creature as usize + crate::native::CREATURE_FACING_LINK_OFFSET + 8,
+        )
+        .unwrap_or(0);
+        log::info!("hf_hee: ground defense weapon control active (facing node {facing:#x})");
+    }
 }
 
 unsafe extern "C" fn seat_ground_defense_callback(creature: *mut crate::native::Creature) {

@@ -120,6 +120,31 @@ pub unsafe fn ground_defense_slot_count() -> Option<usize> {
 /// `Location` ground-defense slot count (`+0x280`), the serialized `m_aad`.
 pub const LOCATION_GROUND_DEFENSE_OFFSET: usize = 0x280;
 
+/// Prepares a kind-2 AA vehicle for the shared aim/fire tail.
+///
+/// The normal ship path selects the weapon-mount facing joint (`+0xb10`) before
+/// `AiWeaponController` runs, and that controller skips all aiming and firing
+/// while the link is empty. Ground vehicles bypass that path, so set it here.
+///
+/// # Safety
+/// `creature` is null or a live ground-defense `Creature` on the AI tick thread.
+pub unsafe fn prepare_ground_defense_ai(creature: *mut Creature) {
+    if creature.is_null() {
+        return;
+    }
+    // SAFETY: Steam 1.163 helpers; both operate on the live creature and its
+    // registered joints/links only.
+    let select_facing: unsafe extern "C" fn(usize) -> usize =
+        std::mem::transmute(0x1_4006_c100usize);
+    let set_link: unsafe extern "C" fn(usize, usize) -> usize =
+        std::mem::transmute(0x1_4019_4de0usize);
+    let facing = select_facing(creature as usize);
+    set_link(creature as usize + CREATURE_FACING_LINK_OFFSET, facing);
+}
+
+/// `Creature` weapon-mount facing `Link` written before weapon control runs.
+pub const CREATURE_FACING_LINK_OFFSET: usize = 0xb10;
+
 /// Seats a newly spawned city AA vehicle using the same gear-pose and terrain
 /// routines as the native city landing path (`Player_SpawnShipsForCurrentLocation`).
 ///
