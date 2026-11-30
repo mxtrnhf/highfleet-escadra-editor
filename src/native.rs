@@ -119,6 +119,9 @@ pub unsafe fn ground_defense_slot_count() -> Option<usize> {
 
 /// `Location` ground-defense slot count (`+0x280`), the serialized `m_aad`.
 pub const LOCATION_GROUND_DEFENSE_OFFSET: usize = 0x280;
+/// Active battle `aaDefenseList` vector (begin/end); it holds `AADefence*`.
+const AADEFENSE_LIST_BEGIN: usize = 0x1_47fc_74a8;
+const AADEFENSE_LIST_END: usize = 0x1_47fc_74b0;
 
 /// Prepares a kind-2 AA vehicle for the shared aim/fire tail.
 ///
@@ -144,6 +147,65 @@ pub unsafe fn prepare_ground_defense_ai(creature: *mut Creature) {
 
 /// `Creature` weapon-mount facing `Link` written before weapon control runs.
 pub const CREATURE_FACING_LINK_OFFSET: usize = 0xb10;
+
+/// Number of ground-defense objects already created in the active battle.
+///
+/// The native spawner appends each site to `aaDefenseList` after construction
+/// and `SCR_COMBAT_ReturnToMap` resets the vector on battle exit, so the count
+/// is the 0-based site index of the next spawn.
+///
+/// # Safety
+/// Read on the game thread while the battle scene owns the defense list.
+pub unsafe fn ground_defense_spawned_count() -> Option<usize> {
+    let begin = read_checked::<usize>(AADEFENSE_LIST_BEGIN)?;
+    let end = read_checked::<usize>(AADEFENSE_LIST_END)?;
+    if end < begin {
+        return None;
+    }
+    Some((end - begin) / size_of::<usize>())
+}
+
+/// Snapshot of the first ground vehicle's weapon state for the activation log.
+///
+/// # Safety
+/// Same contract as [`prepare_ground_defense_ai`]; all reads are bounds-checked
+/// scalar reads of live creature/part memory.
+pub unsafe fn ground_defense_weapon_snapshot(creature: *mut Creature) -> Option<String> {
+    let base = creature as usize;
+    let facing = read_checked::<usize>(base + CREATURE_FACING_LINK_OFFSET + 8)?;
+    let target = read_checked::<usize>(base + CREATURE_TARGET_LINK_OFFSET + 8)?;
+    let self_pos = read_checked::<Vec2>(base + CREATURE_WORLD_POS_OFFSET)?;
+    let target_pos = if target != 0 {
+        read_checked::<Vec2>(target + CREATURE_WORLD_POS_OFFSET).unwrap_or(self_pos)
+    } else {
+        self_pos
+    };
+    let dx = target_pos.x - self_pos.x;
+    let dy = target_pos.y - self_pos.y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let ground = read_checked::<u8>(base + CREATURE_GROUND_MODE_OFFSET).unwrap_or(0);
+    let gun = read_checked::<usize>(base + CREATURE_GUNS0_OFFSET + 8).unwrap_or(0);
+    let (loaded, reserve, ammo_slot) = if gun != 0 {
+        (
+            read_checked::<i32>(gun + 0x860).unwrap_or(-1),
+            read_checked::<i32>(gun + 0x858).unwrap_or(-1),
+            read_checked::<i32>(gun + 0x850).unwrap_or(-1),
+        )
+    } else {
+        (-1, -1, -1)
+    };
+    Some(format!(
+        "facing {facing:#x}, target {target:#x}, distance {distance:.0}, ground {ground}, \
+         gun loaded {loaded} reserve {reserve} ammo slot {ammo_slot}"
+    ))
+}
+
+/// `Creature` target link (`field14_0xaf8`) and world position (`+0x1840`).
+const CREATURE_TARGET_LINK_OFFSET: usize = 0xaf8;
+const CREATURE_WORLD_POS_OFFSET: usize = 0x1840;
+/// `Body` ground-defense flag (`+0x228`) and first AA gun list (`+0x13a8`).
+const CREATURE_GROUND_MODE_OFFSET: usize = 0x228;
+const CREATURE_GUNS0_OFFSET: usize = 0x13a8;
 
 /// Seats a newly spawned city AA vehicle using the same gear-pose and terrain
 /// routines as the native city landing path (`Player_SpawnShipsForCurrentLocation`).

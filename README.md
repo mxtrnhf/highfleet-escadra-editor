@@ -90,8 +90,10 @@ designs to use; `Runner` is only the fallback when the pool is empty or a design
 cannot be loaded. Custom `.seria` files use the normal `ship_dirs` lookup.
 
 A city fills its ground slots with the pool in list order, wrapping when it has
-more slots than designs, so the precombat preview and the battle use the same
-choices. For example, two slots with `["Titan", "Grumble"]` show one of each. In
+more slots than designs, using the native battle site index, so retrying a battle
+always spawns the same designs in the same slots. For example, two slots with
+`["Titan", "Grumble"]` place one of each. The precombat preview clones a single
+design natively, so it shows the first pool entry. In
 battle the vehicles sit on the terrain with their gear deployed and use the native
 AA vehicle gun AI. The pool does not create extra slots; raise `Location.m_aad` for
 more.
@@ -367,7 +369,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.3.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.4.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -375,6 +377,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.11.4**: Index ground slots by the native battle spawn count so retries keep the same designs, and log each vehicle's first weapon state.
 * **v0.11.3**: Give ground vehicles the weapon-mount facing link that the native aim/fire controller requires, so they fire after deploying.
 * **v0.11.2**: Fill ground slots in configured order so added designs replace Runner instead of sharing the city with it.
 * **v0.11.1**: Seat configured ground defenses on the terrain with their gear deployed, and run the native AA gun controller for wheeled and legged vehicles.

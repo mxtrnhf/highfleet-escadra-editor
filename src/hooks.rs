@@ -52,7 +52,7 @@
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use patchy::{Condition, PatchSession, ProcessModule, ReturnType, Trampoline};
 
@@ -60,14 +60,15 @@ use crate::config::{ShipCount, MAX_COMBAT_BUDGET};
 use crate::native::{
     assign_existing_escadra_string, clear_game_string_vec, create_escadra_from_ships,
     destroy_game_string_vec, game_string_vec_len, get_profile, ground_defense_city_id,
-    ground_defense_slot_count, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
-    init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
-    lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
-    lookup_design_strength, mark_first_matching_ship_as_prize, prepare_ground_defense_ai,
-    push_game_string, read_checked, resolve_ship_library_for_name, seat_ground_defense,
-    truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2,
-    FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
-    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
+    ground_defense_slot_count, ground_defense_spawned_count, ground_defense_weapon_snapshot,
+    hge_rand_float, hge_rand_int, init_custom_ship_dirs, init_uninitialized_escadra_string_cstr,
+    is_endwar, is_far_from_ur_or_hard, is_hard_mode, lookup_design_convoy_stats,
+    lookup_design_creature, lookup_design_shipworks_stats, lookup_design_strength,
+    mark_first_matching_ship_as_prize, prepare_ground_defense_ai, push_game_string, read_checked,
+    resolve_ship_library_for_name, seat_ground_defense, truncate_game_string_vec,
+    CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT,
+    LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET,
+    PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -225,7 +226,8 @@ const CLONE_DESIGN_LIB_GUARD: [u8; 16] = [
 ];
 
 // CALL Ship_CloneDesignAndInit in the Runner constructor and the precombat cards.
-const GROUND_DEFENSE_CLONE_CALLS: [usize; 2] = [0x004f72, 0x1eb510];
+const GROUND_DEFENSE_CLONE_CONSTRUCTOR_RVA: usize = 0x004f72;
+const GROUND_DEFENSE_CLONE_PREVIEW_RVA: usize = 0x1eb510;
 const CLONE_CALL_SIZE: usize = 5;
 
 const GROUND_DEFENSE_SPAWN_RESULT_RVA: usize = 0x004f9b;
@@ -618,11 +620,20 @@ unsafe fn install_ground_defense_hooks(
     session: &mut PatchSession,
 ) -> Result<(), String> {
     let resolve = |rva| module.resolve_rva(rva).map_err(|e| e.to_string());
-    for rva in GROUND_DEFENSE_CLONE_CALLS {
+    for (rva, detour) in [
+        (
+            GROUND_DEFENSE_CLONE_CONSTRUCTOR_RVA,
+            detour_clone_ground_defense as *const (),
+        ),
+        (
+            GROUND_DEFENSE_CLONE_PREVIEW_RVA,
+            detour_clone_ground_defense_preview as *const (),
+        ),
+    ] {
         let site = resolve(rva)?;
         let mut tramp = Trampoline::new();
         // Existing Win64 call: aligned RSP, shadow space and clone arguments.
-        tramp.absolute_call(detour_clone_ground_defense as *const ());
+        tramp.absolute_call(detour);
         tramp.absolute_jump(site + CLONE_CALL_SIZE);
         session
             .detour_trampoline(site, CLONE_CALL_SIZE, tramp)
@@ -681,11 +692,9 @@ unsafe extern "C" fn prepare_ground_defense_ai_callback(creature: *mut crate::na
         return;
     }
     if GROUND_AI_LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
-        let facing = read_checked::<usize>(
-            creature as usize + crate::native::CREATURE_FACING_LINK_OFFSET + 8,
-        )
-        .unwrap_or(0);
-        log::info!("hf_hee: ground defense weapon control active (facing node {facing:#x})");
+        let snapshot = ground_defense_weapon_snapshot(creature)
+            .unwrap_or_else(|| "weapon state unavailable".to_string());
+        log::info!("hf_hee: ground defense weapon control active ({snapshot})");
     }
 }
 
@@ -695,38 +704,11 @@ unsafe extern "C" fn seat_ground_defense_callback(creature: *mut crate::native::
     }
 }
 
-/// Tracks which ground-defense slot the current city is filling. The precombat
-/// preview and the battle constructor both clone one design per slot in order,
-/// so a shared sequence keeps them consistent without changing the native flow.
-struct GroundSlotSequence {
-    city_id: u64,
-    slots: usize,
-    next_slot: usize,
-}
-
-static GROUND_SLOT_SEQUENCE: Mutex<GroundSlotSequence> = Mutex::new(GroundSlotSequence {
-    city_id: 0,
-    slots: 0,
-    next_slot: 0,
-});
-
-fn next_ground_defense_slot(city_id: u64, slots: usize) -> usize {
-    let mut sequence = GROUND_SLOT_SEQUENCE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if sequence.city_id != city_id || sequence.slots != slots || sequence.next_slot >= slots {
-        sequence.city_id = city_id;
-        sequence.slots = slots;
-        sequence.next_slot = 0;
-    }
-    let slot = sequence.next_slot;
-    sequence.next_slot += 1;
-    slot
-}
-
-/// Replaces the native clone call on the game thread; the caller still owns the
-/// returned native Node. Both sites pass the normal Runner name as `vanilla`.
-unsafe extern "C" fn detour_clone_ground_defense(
+/// Clones the design for one ground-defense slot. `slot` is the 0-based site
+/// number within the battle, or 0 for the precombat preview (the native preview
+/// clones a single design and reuses it for every card).
+unsafe fn clone_ground_design(
+    slot: usize,
     vanilla: *const c_char,
     alignment: f32,
     fuel_fraction: f32,
@@ -738,9 +720,6 @@ unsafe extern "C" fn detour_clone_ground_defense(
         let city_id = ground_defense_city_id()?;
         let slots = ground_defense_slot_count()?;
         let entries = &RESOLVED_POOLS.get()?.garrisons_ground;
-        // Fill the city's slots in configured order so the precombat preview
-        // and the battle walk the same sequence.
-        let slot = next_ground_defense_slot(city_id, slots);
         let start = slot % entries.len();
         for entry in entries.iter().cycle().skip(start).take(entries.len()) {
             let name = entry.c_name.as_ptr();
@@ -764,6 +743,28 @@ unsafe extern "C" fn detour_clone_ground_defense(
         Err(_) => report_hook_panic("ground defense clone"),
     }
     clone_design(vanilla, alignment, fuel_fraction, prize)
+}
+
+/// Battle constructor: the site index is the number of defense objects already
+/// spawned in this battle, so a restart always reproduces the same slots.
+unsafe extern "C" fn detour_clone_ground_defense(
+    vanilla: *const c_char,
+    alignment: f32,
+    fuel_fraction: f32,
+    prize: u8,
+) -> usize {
+    let slot = ground_defense_spawned_count().unwrap_or(0);
+    clone_ground_design(slot, vanilla, alignment, fuel_fraction, prize)
+}
+
+/// Precombat card builder: the native code clones one design for the whole row.
+unsafe extern "C" fn detour_clone_ground_defense_preview(
+    vanilla: *const c_char,
+    alignment: f32,
+    fuel_fraction: f32,
+    prize: u8,
+) -> usize {
+    clone_ground_design(0, vanilla, alignment, fuel_fraction, prize)
 }
 
 /// # Safety
