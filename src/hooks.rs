@@ -60,15 +60,14 @@ use crate::config::{ShipCount, MAX_COMBAT_BUDGET};
 use crate::native::{
     assign_existing_escadra_string, clear_game_string_vec, create_escadra_from_ships,
     destroy_game_string_vec, game_string_vec_len, get_profile, ground_defense_city_id,
-    ground_defense_slot_count, ground_defense_spawned_count, ground_defense_weapon_snapshot,
-    hge_rand_float, hge_rand_int, init_custom_ship_dirs, init_uninitialized_escadra_string_cstr,
-    is_endwar, is_far_from_ur_or_hard, is_hard_mode, lookup_design_convoy_stats,
-    lookup_design_creature, lookup_design_shipworks_stats, lookup_design_strength,
-    mark_first_matching_ship_as_prize, prepare_ground_defense_ai, push_game_string, read_checked,
-    resolve_ship_library_for_name, seat_ground_defense, truncate_game_string_vec,
-    CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT,
-    LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET,
-    PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
+    ground_defense_weapon_snapshot, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
+    init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
+    lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
+    lookup_design_strength, mark_first_matching_ship_as_prize, prepare_ground_defense_ai,
+    push_game_string, read_checked, resolve_ship_library_for_name, seat_ground_defense,
+    truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2,
+    FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
+    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -226,8 +225,7 @@ const CLONE_DESIGN_LIB_GUARD: [u8; 16] = [
 ];
 
 // CALL Ship_CloneDesignAndInit in the Runner constructor and the precombat cards.
-const GROUND_DEFENSE_CLONE_CONSTRUCTOR_RVA: usize = 0x004f72;
-const GROUND_DEFENSE_CLONE_PREVIEW_RVA: usize = 0x1eb510;
+const GROUND_DEFENSE_CLONE_CALLS: [usize; 2] = [0x004f72, 0x1eb510];
 const CLONE_CALL_SIZE: usize = 5;
 
 const GROUND_DEFENSE_SPAWN_RESULT_RVA: usize = 0x004f9b;
@@ -620,20 +618,11 @@ unsafe fn install_ground_defense_hooks(
     session: &mut PatchSession,
 ) -> Result<(), String> {
     let resolve = |rva| module.resolve_rva(rva).map_err(|e| e.to_string());
-    for (rva, detour) in [
-        (
-            GROUND_DEFENSE_CLONE_CONSTRUCTOR_RVA,
-            detour_clone_ground_defense as *const (),
-        ),
-        (
-            GROUND_DEFENSE_CLONE_PREVIEW_RVA,
-            detour_clone_ground_defense_preview as *const (),
-        ),
-    ] {
+    for rva in GROUND_DEFENSE_CLONE_CALLS {
         let site = resolve(rva)?;
         let mut tramp = Trampoline::new();
         // Existing Win64 call: aligned RSP, shadow space and clone arguments.
-        tramp.absolute_call(detour);
+        tramp.absolute_call(detour_clone_ground_defense as *const ());
         tramp.absolute_jump(site + CLONE_CALL_SIZE);
         session
             .detour_trampoline(site, CLONE_CALL_SIZE, tramp)
@@ -704,11 +693,10 @@ unsafe extern "C" fn seat_ground_defense_callback(creature: *mut crate::native::
     }
 }
 
-/// Clones the design for one ground-defense slot. `slot` is the 0-based site
-/// number within the battle, or 0 for the precombat preview (the native preview
-/// clones a single design and reuses it for every card).
+/// Clones the design for this city's ground-defense sites. The native preview
+/// clones a single design and reuses it for every card, so one stable choice per
+/// city keeps the preview, the battle, and every retry identical.
 unsafe fn clone_ground_design(
-    slot: usize,
     vanilla: *const c_char,
     alignment: f32,
     fuel_fraction: f32,
@@ -718,17 +706,16 @@ unsafe fn clone_ground_design(
     let clone_design: CloneShipDesignAndInitFn = std::mem::transmute(FN_CLONE_SHIP_DESIGN_AND_INIT);
     let chosen = catch_unwind(AssertUnwindSafe(|| {
         let city_id = ground_defense_city_id()?;
-        let slots = ground_defense_slot_count()?;
         let entries = &RESOLVED_POOLS.get()?.garrisons_ground;
-        let start = slot % entries.len();
+        let hash = city_id ^ (city_id >> 32);
+        let start = (hash as usize).checked_rem(entries.len())?;
         for entry in entries.iter().cycle().skip(start).take(entries.len()) {
             let name = entry.c_name.as_ptr();
             if lookup_design_creature(name).is_some() {
                 let cloned = clone_design(name, alignment, fuel_fraction, prize);
                 if cloned != 0 {
                     log::info!(
-                        "hf_hee: ground defense slot {}/{slots} for city {city_id:#x}: {}",
-                        slot + 1,
+                        "hf_hee: ground defense for city {city_id:#x}: {}",
                         entry.name
                     );
                     return Some(cloned);
@@ -745,26 +732,15 @@ unsafe fn clone_ground_design(
     clone_design(vanilla, alignment, fuel_fraction, prize)
 }
 
-/// Battle constructor: the site index is the number of defense objects already
-/// spawned in this battle, so a restart always reproduces the same slots.
+/// Replaces the native clone call on the game thread; the caller still owns the
+/// returned native Node. Both sites pass the normal Runner name as `vanilla`.
 unsafe extern "C" fn detour_clone_ground_defense(
     vanilla: *const c_char,
     alignment: f32,
     fuel_fraction: f32,
     prize: u8,
 ) -> usize {
-    let slot = ground_defense_spawned_count().unwrap_or(0);
-    clone_ground_design(slot, vanilla, alignment, fuel_fraction, prize)
-}
-
-/// Precombat card builder: the native code clones one design for the whole row.
-unsafe extern "C" fn detour_clone_ground_defense_preview(
-    vanilla: *const c_char,
-    alignment: f32,
-    fuel_fraction: f32,
-    prize: u8,
-) -> usize {
-    clone_ground_design(0, vanilla, alignment, fuel_fraction, prize)
+    clone_ground_design(vanilla, alignment, fuel_fraction, prize)
 }
 
 /// # Safety

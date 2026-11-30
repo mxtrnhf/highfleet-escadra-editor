@@ -100,29 +100,6 @@ pub unsafe fn ground_defense_city_id() -> Option<u64> {
     read_checked::<u64>(location + offset_of!(Node, id))
 }
 
-/// Number of ground-defense slots on the city supplying this battle.
-///
-/// # Safety
-/// Same contract as [`ground_defense_city_id`]: call on the game thread while
-/// the city that owns the battle is live.
-pub unsafe fn ground_defense_slot_count() -> Option<usize> {
-    if read_checked::<u8>(SCENARIO_GROUND_DEFENSE_MODE)? != 0 {
-        return None;
-    }
-    let location = read_checked::<usize>(BATTLE_LOCATION_GLOBAL)?;
-    if location == 0 {
-        return None;
-    }
-    let count = read_checked::<i32>(location + LOCATION_GROUND_DEFENSE_OFFSET)?;
-    usize::try_from(count).ok().filter(|count| *count > 0)
-}
-
-/// `Location` ground-defense slot count (`+0x280`), the serialized `m_aad`.
-pub const LOCATION_GROUND_DEFENSE_OFFSET: usize = 0x280;
-/// Active battle `aaDefenseList` vector (begin/end); it holds `AADefence*`.
-const AADEFENSE_LIST_BEGIN: usize = 0x1_47fc_74a8;
-const AADEFENSE_LIST_END: usize = 0x1_47fc_74b0;
-
 /// Prepares a kind-2 AA vehicle for the shared aim/fire tail.
 ///
 /// The normal ship path selects the weapon-mount facing joint (`+0xb10`) before
@@ -148,23 +125,6 @@ pub unsafe fn prepare_ground_defense_ai(creature: *mut Creature) {
 /// `Creature` weapon-mount facing `Link` written before weapon control runs.
 pub const CREATURE_FACING_LINK_OFFSET: usize = 0xb10;
 
-/// Number of ground-defense objects already created in the active battle.
-///
-/// The native spawner appends each site to `aaDefenseList` after construction
-/// and `SCR_COMBAT_ReturnToMap` resets the vector on battle exit, so the count
-/// is the 0-based site index of the next spawn.
-///
-/// # Safety
-/// Read on the game thread while the battle scene owns the defense list.
-pub unsafe fn ground_defense_spawned_count() -> Option<usize> {
-    let begin = read_checked::<usize>(AADEFENSE_LIST_BEGIN)?;
-    let end = read_checked::<usize>(AADEFENSE_LIST_END)?;
-    if end < begin {
-        return None;
-    }
-    Some((end - begin) / size_of::<usize>())
-}
-
 /// Snapshot of the first ground vehicle's weapon state for the activation log.
 ///
 /// # Safety
@@ -184,7 +144,13 @@ pub unsafe fn ground_defense_weapon_snapshot(creature: *mut Creature) -> Option<
     let dy = target_pos.y - self_pos.y;
     let distance = (dx * dx + dy * dy).sqrt();
     let ground = read_checked::<u8>(base + CREATURE_GROUND_MODE_OFFSET).unwrap_or(0);
-    let gun = read_checked::<usize>(base + CREATURE_GUNS0_OFFSET + 8).unwrap_or(0);
+    // aaGuns0 is a CVec<Link>: begin at +0x13a8, first Link's node at begin+8.
+    let guns_begin = read_checked::<usize>(base + CREATURE_GUNS0_OFFSET).unwrap_or(0);
+    let gun = if guns_begin != 0 {
+        read_checked::<usize>(guns_begin + 8).unwrap_or(0)
+    } else {
+        0
+    };
     let (loaded, reserve, ammo_slot) = if gun != 0 {
         (
             read_checked::<i32>(gun + 0x860).unwrap_or(-1),
