@@ -312,6 +312,7 @@ pub struct ResolvedPools {
     pub spawn_ships_edited: bool,
     pub garrisons_campaign: Vec<PoolEntry>,
     pub garrisons_endgame: Vec<PoolEntry>,
+    pub garrisons_ground: Vec<PoolEntry>,
     pub mercs_cities_campaign: Vec<PoolEntry>,
     pub mercs_cities_endgame: Vec<PoolEntry>,
     pub pool_1_dead: Vec<PoolEntry>,
@@ -763,6 +764,15 @@ impl ResolvedPools {
             resolve_pool_with_ctx(pools::VANILLA_GARRISONS, garrisons_campaign_cfg, &mut ctx);
         let garrisons_endgame =
             resolve_pool_with_ctx(pools::VANILLA_GARRISONS, garrisons_endgame_cfg, &mut ctx);
+        let garrisons_ground = config
+            .garrisons
+            .ground
+            .as_ref()
+            .filter(|ground| !ground.is_empty())
+            // Ground designs are explicit: Runner is only the fallback when the
+            // pool is empty or a chosen design cannot be loaded.
+            .map(|ground| resolve_pool_with_ctx(&[], ground, &mut ctx))
+            .unwrap_or_default();
         let mercs_cities_campaign = resolve_pool_with_ctx(
             pools::VANILLA_MERCS_CITIES_CAMPAIGN,
             mercs_hire_cfg,
@@ -853,6 +863,7 @@ impl ResolvedPools {
             spawn_ships_edited,
             garrisons_campaign,
             garrisons_endgame,
+            garrisons_ground,
             mercs_cities_campaign,
             mercs_cities_endgame,
             pool_1_dead,
@@ -907,6 +918,7 @@ impl ResolvedPools {
         self.sg_edited
             || self.sg_rider_edited
             || self.spawn_ships_edited
+            || !self.garrisons_ground.is_empty()
             || self.tarkhan_campaign_edited
             || self.tarkhan_khiva_edited
             || self.reinforcements_edited

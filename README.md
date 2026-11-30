@@ -65,13 +65,36 @@ To avoid copying long ship lists across multiple pools:
 | `strikegroups` | Roaming & endgame Strike Groups | `flagships_normal`, `flagships_hard`, `fill_normal`, `fill_hard`, `missile_escorts`, `carrier_escorts`, `khiva_extra`, `endgame_rider`, `count`, `budget`, `sprinkle`, `extra_escort` |
 | `tactical_air` | City aircraft tactical groups & SG carrier escorts | `count`, `ship_count`, `extra_escort` |
 | `tactical_missile` | City missile tactical groups & SG missile riders | `ships`, `escorts`, `sg_missile`, `endgame_rider`, `count`, `ship_count`, `extra_escort` |
-| `garrisons` | City garrisons (campaign & Nuclear War) | `campaign`, `endgame`, `city_budget_multiplier`, `include_in_shipworks` *(bool, mirrors roster edits into `shipworks`)* |
+| `garrisons` | City ship garrisons and tactical ground defenses | `campaign`, `endgame`, `ground`, `city_budget_multiplier`, `include_in_shipworks` *(bool, mirrors ship roster edits into `shipworks`)* |
 | `tarkhans` | Named Tarkhan personal ships & Khiva finale flagships | `campaign`, `tier0`, `tier1`, `tier2`, `tier3`, `tier4` |
 | `mercs` | Mercenary `FOR_HIRE`, Nuclear War `FOR_JOIN`, `ASK_REINFORCE` | `hire`, `city_budget_multiplier` (paid stock only), `endgame`, `reinforcements`, `reinforcements_tier0`, `extra_escort` (paid stock only) |
 | `traders` | Trade Convoys *(flat `add`/`remove` edits escorts safely)* | `ships` *(prize hulls, auto-marked capturable `m_prize = 1`)*, `escorts`, `escorts_hard`, `count` |
 | `shipworks` | Shipworks `TEST` combat opponents *(flat `add` auto-classifies by stats)* | `small`, `mid`, `large`, `carrier` |
 
 Where a roster sub-pool supports top-level inheritance, its own `replace`/`remove`/`add` overrides the category's edits. `extra_escort` is always a separate pool, not a roster override.
+
+### Ground units in garrisons
+
+```json
+{
+  "garrisons": {
+    "add": ["MyCorvette"],
+    "ground": { "add": ["Grumble", "MyGroundVehicle"] }
+  }
+}
+```
+
+`garrisons.add` edits the normal ship roster. `garrisons.ground` sets the separate
+ground-defense pool. Its list starts empty, so `add` and `replace` both choose the
+designs to use; `Runner` is only the fallback when the pool is empty or a design
+cannot be loaded. Custom `.seria` files use the normal `ship_dirs` lookup.
+
+A city fills its ground slots with the pool in list order, wrapping when it has
+more slots than designs, so the precombat preview and the battle use the same
+choices. For example, two slots with `["Titan", "Grumble"]` show one of each. In
+battle the vehicles sit on the terrain with their gear deployed and use the native
+AA vehicle gun AI. The pool does not create extra slots; raise `Location.m_aad` for
+more.
 
 ---
 
@@ -344,7 +367,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.10.0.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.2.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -352,6 +375,9 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.11.2**: Fill ground slots in configured order so added designs replace Runner instead of sharing the city with it.
+* **v0.11.1**: Seat configured ground defenses on the terrain with their gear deployed, and run the native AA gun controller for wheeled and legged vehicles.
+* **v0.11.0**: Added `garrisons.ground` so stock and custom ground designs can fill existing city ground-defense slots and match the precombat preview.
 * **v0.10.0**: Added opt-in `extra_escort` pools for city Air and Missile Tactical packages, Strike Groups, and paid Mercenary stock. Extras roll independently of the normal roster budget and slots.
 * **v0.9.0**: Replaced flat city budgets with separate `city_budget_multiplier` settings for garrisons and paid `FOR_HIRE` stock, preserving vanilla city progression.
 * **v0.8.0**: Replaced `ship_count` with `budget` for Strike Groups, garrisons, and paid mercenary stock. Tactical packages still use `ship_count`. Refactored roster drafting and documented vanilla sizes.

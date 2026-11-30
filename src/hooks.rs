@@ -52,20 +52,22 @@
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use patchy::{Condition, PatchSession, ProcessModule, ReturnType, Trampoline};
 
 use crate::config::{ShipCount, MAX_COMBAT_BUDGET};
 use crate::native::{
     assign_existing_escadra_string, clear_game_string_vec, create_escadra_from_ships,
-    destroy_game_string_vec, game_string_vec_len, get_profile, hge_rand_float, hge_rand_int,
-    init_custom_ship_dirs, init_uninitialized_escadra_string_cstr, is_endwar,
-    is_far_from_ur_or_hard, is_hard_mode, lookup_design_convoy_stats, lookup_design_creature,
-    lookup_design_shipworks_stats, lookup_design_strength, mark_first_matching_ship_as_prize,
-    push_game_string, read_checked, resolve_ship_library_for_name, truncate_game_string_vec,
-    RawEscadraString, RawStringVec, Vec2, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
-    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET,
+    destroy_game_string_vec, game_string_vec_len, get_profile, ground_defense_city_id,
+    ground_defense_slot_count, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
+    init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
+    lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
+    lookup_design_strength, mark_first_matching_ship_as_prize, push_game_string, read_checked,
+    resolve_ship_library_for_name, seat_ground_defense, truncate_game_string_vec,
+    CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT,
+    LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET,
+    PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -222,6 +224,15 @@ const CLONE_DESIGN_LIB_GUARD: [u8; 16] = [
     0x48, 0x8b, 0x0d, 0x2f, 0x9f, 0x80, 0x03, 0x48, 0x85, 0xc9, 0x74, 0x36, 0x48, 0x8b, 0x01, 0xff,
 ];
 
+// CALL Ship_CloneDesignAndInit in the Runner constructor and the precombat cards.
+const GROUND_DEFENSE_CLONE_CALLS: [usize; 2] = [0x004f72, 0x1eb510];
+const CLONE_CALL_SIZE: usize = 5;
+
+const GROUND_DEFENSE_SPAWN_RESULT_RVA: usize = 0x004f9b;
+const AI_GROUND_SKIP_RVA: usize = 0x0739e9;
+const AI_GROUND_RETURN_RVA: usize = 0x073b71;
+const AI_GROUND_FIRE_RVA: usize = 0x073b90;
+
 fn report_hook_panic(site: &str) {
     if !LOGGED_HOOK_PANIC.swap(true, Ordering::Relaxed) {
         log::error!("hf_hee: caught panic in {site} detour; falling back safely");
@@ -259,6 +270,11 @@ pub unsafe fn install(pools: ResolvedPools) -> Result<usize, String> {
     if pools.needs_spawn_hook() {
         install_city_spawn_hook(module, &mut session, &pools)?;
         installed_count += 1;
+    }
+
+    if !pools.garrisons_ground.is_empty() {
+        install_ground_defense_hooks(module, &mut session)?;
+        installed_count += 4;
     }
 
     if pools.sg_edited || pools.sg_budget.is_some() {
@@ -592,6 +608,144 @@ pub unsafe fn install(pools: ResolvedPools) -> Result<usize, String> {
     let _ = RESOLVED_POOLS.set(pools);
     session.install_permanently().map_err(|e| e.to_string())?;
     Ok(installed_count)
+}
+
+/// # Safety
+/// Install only in the verified Steam 1.163 executable; the call seams are in
+/// the AA constructor and card builder, and the AI branch is inside aiShipDriver.
+unsafe fn install_ground_defense_hooks(
+    module: ProcessModule,
+    session: &mut PatchSession,
+) -> Result<(), String> {
+    let resolve = |rva| module.resolve_rva(rva).map_err(|e| e.to_string());
+    for rva in GROUND_DEFENSE_CLONE_CALLS {
+        let site = resolve(rva)?;
+        let mut tramp = Trampoline::new();
+        // Existing Win64 call: aligned RSP, shadow space and clone arguments.
+        tramp.absolute_call(detour_clone_ground_defense as *const ());
+        tramp.absolute_jump(site + CLONE_CALL_SIZE);
+        session
+            .detour_trampoline(site, CLONE_CALL_SIZE, tramp)
+            .map_err(|e| e.to_string())?;
+    }
+
+    // Keep the native spawn call (and its return address) visible to other
+    // mods. Here RAX is the live spawn; RBX saves it across the seating call.
+    let site = resolve(GROUND_DEFENSE_SPAWN_RESULT_RVA)?;
+    let mut tramp = Trampoline::new();
+    tramp.bytes(&[0x48, 0x8b, 0xd8, 0x48, 0x8b, 0xc8]); // MOV RBX,RAX; MOV RCX,RAX
+    tramp.absolute_call(seat_ground_defense_callback as *const ());
+    tramp.bytes(&[
+        0x45, 0x33, 0xc0, // XOR R8D,R8D
+        0x33, 0xd2, // XOR EDX,EDX
+        0x48, 0x8b, 0xc3, // MOV RAX,RBX
+    ]);
+    tramp.absolute_jump(site + 8);
+    session
+        .detour_trampoline(site, 8, tramp)
+        .map_err(|e| e.to_string())?;
+
+    // The constructor already marks these as kind 2 AA vehicles. Route that
+    // kind through the native AA aim/fire tail without the kind-3 wheel gate.
+    let site = resolve(AI_GROUND_SKIP_RVA)?;
+    let mut tramp = Trampoline::new();
+    let ground = tramp.new_label();
+    let skip = tramp.new_label();
+    tramp.jump_if(Condition::Equal, ground); // Original CMP EAX,2 precedes the hook.
+    tramp.absolute_jump(site + 6);
+    tramp.bind(ground).map_err(|e| e.to_string())?;
+    tramp.bytes(&[0x49, 0xbb]); // MOV R11, scenario-mode address
+    tramp.bytes(&SCENARIO_GROUND_DEFENSE_MODE.to_le_bytes());
+    tramp.bytes(&[0x41, 0x80, 0x3b, 0x00]); // CMP BYTE PTR [R11],0
+    tramp.jump_if(Condition::NotEqual, skip);
+    tramp.bytes(&[0x83, 0x7b, 0x48, 0x00]); // CMP DWORD PTR [RBX+0x48],0 (dead)
+    tramp.jump_if(Condition::Equal, skip);
+    tramp.bytes(&[0x48, 0x83, 0xbb, 0x88, 0, 0, 0, 0]); // CMP QWORD PTR [RBX+0x88],0 (missing bridge)
+    tramp.jump_if(Condition::Equal, skip);
+    tramp.absolute_jump(resolve(AI_GROUND_FIRE_RVA)?);
+    tramp.bind(skip).map_err(|e| e.to_string())?;
+    tramp.absolute_jump(resolve(AI_GROUND_RETURN_RVA)?);
+    session
+        .detour_trampoline(site, 6, tramp)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+unsafe extern "C" fn seat_ground_defense_callback(creature: *mut crate::native::Creature) {
+    if catch_unwind(AssertUnwindSafe(|| seat_ground_defense(creature))).is_err() {
+        report_hook_panic("ground defense placement");
+    }
+}
+
+/// Tracks which ground-defense slot the current city is filling. The precombat
+/// preview and the battle constructor both clone one design per slot in order,
+/// so a shared sequence keeps them consistent without changing the native flow.
+struct GroundSlotSequence {
+    city_id: u64,
+    slots: usize,
+    next_slot: usize,
+}
+
+static GROUND_SLOT_SEQUENCE: Mutex<GroundSlotSequence> = Mutex::new(GroundSlotSequence {
+    city_id: 0,
+    slots: 0,
+    next_slot: 0,
+});
+
+fn next_ground_defense_slot(city_id: u64, slots: usize) -> usize {
+    let mut sequence = GROUND_SLOT_SEQUENCE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if sequence.city_id != city_id || sequence.slots != slots || sequence.next_slot >= slots {
+        sequence.city_id = city_id;
+        sequence.slots = slots;
+        sequence.next_slot = 0;
+    }
+    let slot = sequence.next_slot;
+    sequence.next_slot += 1;
+    slot
+}
+
+/// Replaces the native clone call on the game thread; the caller still owns the
+/// returned native Node. Both sites pass the normal Runner name as `vanilla`.
+unsafe extern "C" fn detour_clone_ground_defense(
+    vanilla: *const c_char,
+    alignment: f32,
+    fuel_fraction: f32,
+    prize: u8,
+) -> usize {
+    // SAFETY: This is the original clone target at both Steam 1.163 call sites.
+    let clone_design: CloneShipDesignAndInitFn = std::mem::transmute(FN_CLONE_SHIP_DESIGN_AND_INIT);
+    let chosen = catch_unwind(AssertUnwindSafe(|| {
+        let city_id = ground_defense_city_id()?;
+        let slots = ground_defense_slot_count()?;
+        let entries = &RESOLVED_POOLS.get()?.garrisons_ground;
+        // Fill the city's slots in configured order so the precombat preview
+        // and the battle walk the same sequence.
+        let slot = next_ground_defense_slot(city_id, slots);
+        let start = slot % entries.len();
+        for entry in entries.iter().cycle().skip(start).take(entries.len()) {
+            let name = entry.c_name.as_ptr();
+            if lookup_design_creature(name).is_some() {
+                let cloned = clone_design(name, alignment, fuel_fraction, prize);
+                if cloned != 0 {
+                    log::info!(
+                        "hf_hee: ground defense slot {}/{slots} for city {city_id:#x}: {}",
+                        slot + 1,
+                        entry.name
+                    );
+                    return Some(cloned);
+                }
+            }
+        }
+        None
+    }));
+    match chosen {
+        Ok(Some(cloned)) => return cloned,
+        Ok(None) => {}
+        Err(_) => report_hook_panic("ground defense clone"),
+    }
+    clone_design(vanilla, alignment, fuel_fraction, prize)
 }
 
 /// # Safety

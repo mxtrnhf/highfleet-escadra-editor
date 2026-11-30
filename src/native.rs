@@ -33,6 +33,8 @@ const _: () = {
     assert!(offset_of!(Creature, planes) == 0x14c8);
     assert!(offset_of!(Creature, fuel) == 0x1638);
     assert!(offset_of!(Creature, fuel_capacity) == 0x1640);
+    assert!(offset_of!(Creature, parts) == 0x1330);
+    assert!(offset_of!(Node, id) == 0x78);
 };
 
 /// `Profile::hardmode` byte (`+0x165`).
@@ -82,6 +84,84 @@ pub unsafe fn get_profile() -> usize {
     get_profile_fn()
 }
 
+/// Returns the saved ID of the city supplying ground-defense slots to this battle.
+///
+/// # Safety
+/// Call on the game thread at the ground-defense clone sites. On the city branch
+/// those callers have already read `m_aad` through the same live Location pointer.
+pub unsafe fn ground_defense_city_id() -> Option<u64> {
+    if read_checked::<u8>(SCENARIO_GROUND_DEFENSE_MODE)? != 0 {
+        return None;
+    }
+    let location = read_checked::<usize>(BATTLE_LOCATION_GLOBAL)?;
+    if location == 0 {
+        return None;
+    }
+    read_checked::<u64>(location + offset_of!(Node, id))
+}
+
+/// Number of ground-defense slots on the city supplying this battle.
+///
+/// # Safety
+/// Same contract as [`ground_defense_city_id`]: call on the game thread while
+/// the city that owns the battle is live.
+pub unsafe fn ground_defense_slot_count() -> Option<usize> {
+    if read_checked::<u8>(SCENARIO_GROUND_DEFENSE_MODE)? != 0 {
+        return None;
+    }
+    let location = read_checked::<usize>(BATTLE_LOCATION_GLOBAL)?;
+    if location == 0 {
+        return None;
+    }
+    let count = read_checked::<i32>(location + LOCATION_GROUND_DEFENSE_OFFSET)?;
+    usize::try_from(count).ok().filter(|count| *count > 0)
+}
+
+/// `Location` ground-defense slot count (`+0x280`), the serialized `m_aad`.
+pub const LOCATION_GROUND_DEFENSE_OFFSET: usize = 0x280;
+
+/// Seats a newly spawned city AA vehicle using the same gear-pose and terrain
+/// routines as the native city landing path (`Player_SpawnShipsForCurrentLocation`).
+///
+/// # Safety
+/// `creature` is null or the live result of `Creature_SpawnFromTemplate`, with
+/// its game-owned parts and joints still registered. Call on the spawn task
+/// before control returns to the battle update; the game retains ownership.
+pub unsafe fn seat_ground_defense(creature: *mut Creature) {
+    if creature.is_null() || ground_defense_city_id().is_none() {
+        return;
+    }
+
+    // SAFETY: The part vector is embedded in the live Creature. Only read its
+    // scalar header; the native placement routine borrows the original vector.
+    let parts = (creature as usize) + offset_of!(Creature, parts);
+    let Some(begin) = read_checked::<usize>(parts) else {
+        return;
+    };
+    let Some(end) = read_checked::<usize>(parts + size_of::<usize>()) else {
+        return;
+    };
+    if begin == 0 || end <= begin {
+        return;
+    }
+
+    // SAFETY: These are the Steam 1.163 native landing routines. They use the
+    // registered spawn's bridge, joints, parts and the active terrain fixtures.
+    let snap_deployed_gear: unsafe extern "C" fn(*mut Creature, u8) -> u8 =
+        std::mem::transmute(0x1_4022_c010usize);
+    let seat_on_terrain: unsafe extern "C" fn(usize, u8, u8) =
+        std::mem::transmute(0x1_4022_2510usize);
+    if snap_deployed_gear(creature, 0) != 0 {
+        // The landing helper sets each leg to deployed, but leaves the
+        // Creature's aggregate gear mode to its caller (landing-legs.md).
+        const GEAR_MODE_OFFSET: usize = 0xb48;
+        const DEPLOYED: i32 = 3;
+        *((creature as usize + GEAR_MODE_OFFSET) as *mut i32) = DEPLOYED;
+    }
+    // One vertical pass (no terrain pitch), against ground/platforms only.
+    seat_on_terrain(parts, 0, 1);
+}
+
 /// `NPC::m_ship_first` (`EscadraString` at `+0xd0`, uncovered by `highfleet-rs`;
 /// verified from `Npc_RegisterProperties` `0x14023fbd0`).
 pub const NPC_SHIP_FIRST_OFFSET: usize = 0xd0;
@@ -90,6 +170,10 @@ pub const NPC_SHIP_FIRST_OFFSET: usize = 0xd0;
 const HGE_GLOBAL: usize = 0x1_43a1_19e0;
 /// Global `LIB_SHIPS` library `Node*` (`0x143a13a70`, loaded from `Objects/Designs/*.seria`).
 const LIB_SHIPS_GLOBAL: usize = 0x1_43a1_3a70;
+/// Location* used by both `SCR_COMBAT` and `Precombat_BuildCardLayout` for `m_aad`.
+const BATTLE_LOCATION_GLOBAL: usize = 0x1_43a1_1940;
+/// When set, the same callers use a scenario roster count instead of the city.
+pub const SCENARIO_GROUND_DEFENSE_MODE: usize = 0x1_47fc_6f80;
 /// Virtual slot `+0xb8` on `Node`: `FindChildByName(this, cstr) -> Node*`.
 const NODE_VTBL_FIND_CHILD_BY_NAME: usize = 0xb8;
 
@@ -118,6 +202,10 @@ const FN_NODE_CTOR: usize = 0x1_4027_f200;
 /// `Ship_LoadSeriaAndMarkPrize(path)` (`0x1401b08a0`): loads a `.seria` design
 /// and appends it to `LIB_SHIPS` (`0x143a13a70`).
 const FN_SHIP_LOAD_SERIA_AND_MARK_PRIZE: usize = 0x1_401b_08a0;
+/// `Ship_CloneDesignAndInit(name, alignment, fuel_fraction, prize)` returns an owned native Node
+/// for the caller, or null (1.163, 0x140209b00).
+pub const FN_CLONE_SHIP_DESIGN_AND_INIT: usize = 0x1_4020_9b00;
+pub type CloneShipDesignAndInitFn = unsafe extern "C" fn(*const c_char, f32, f32, u8) -> usize;
 /// `Node::name` `EscadraString` offset (`0xc8`).
 const NODE_NAME_OFFSET: usize = 0xc8;
 /// `GetPropertyLinkedObject(prop)` (`0x14021b070`): resolves an `Escadra` child

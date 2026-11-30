@@ -501,6 +501,9 @@ pub struct GarrisonsConfig {
     /// Nuclear War) unless `mercs.endgame` is explicitly set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endgame: Option<PoolConfig>,
+    /// Tactical ground-defense designs for existing city slots (`Location::m_aad`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground: Option<PoolConfig>,
     /// Optional auto-sync into Shipworks `TEST` combat (`Fleet_BuildShopOffer`).
     /// Defaults to `false` because top-level `"shipworks"` controls `TEST` directly.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -511,7 +514,11 @@ impl GarrisonsConfig {
     pub fn summary(&self) -> String {
         let mut s = summarize_with_subs(
             &self.base,
-            &[("campaign", &self.campaign), ("endgame", &self.endgame)],
+            &[
+                ("campaign", &self.campaign),
+                ("endgame", &self.endgame),
+                ("ground", &self.ground),
+            ],
         );
         if self.include_in_shipworks {
             s.push_str("; include_in_shipworks");
