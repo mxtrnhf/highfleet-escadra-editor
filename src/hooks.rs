@@ -64,11 +64,11 @@ use crate::native::{
     init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
     lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
     lookup_design_strength, mark_first_matching_ship_as_prize, native_ground_fire_range,
-    prepare_ground_defense_ai, push_game_string, read_checked, resolve_ship_library_for_name,
-    seat_ground_defense, truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString,
-    RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET,
-    LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET,
-    SCENARIO_GROUND_DEFENSE_MODE,
+    native_small_caliber_range, prepare_ground_defense_ai, push_game_string, read_checked,
+    resolve_ship_library_for_name, seat_ground_defense, truncate_game_string_vec,
+    CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2, CREATURE_GROUND_MODE_OFFSET,
+    FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
+    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -255,9 +255,36 @@ const GROUND_FIRE_RANGE_SITES: [(usize, [u8; 10], usize, &str); 2] = [
 ];
 const GROUND_FIRE_RANGE_STOLEN: usize = 10;
 
-/// `garrisons.ground.firing_range`, stored as `f32` bits.
+// `AiWeaponController` small-caliber gates: `COMISS XMM8, [0x1403548b0]` (1500.0)
+// + `JA rel32` (14 bytes), reached only when the zoom flag is set and the gun's
+// caliber is <= 10 (`0x14007ba55` / `0x14007bd26`). Unlike the ground-mode gate
+// this one runs for every AI creature, so the detour only overrides it while
+// `Body + 0x228` (ground mode) is set.
+const GROUND_SMALL_CALIBER_SITES: [(usize, [u8; 14], usize, &str); 2] = [
+    (
+        0x07ba5e,
+        [
+            0x44, 0x0f, 0x2f, 0x05, 0x4a, 0x8e, 0x2d, 0x00, 0x0f, 0x87, 0xcf, 0x01, 0x00, 0x00,
+        ],
+        0x07bc3b,
+        "AiWeaponController small-caliber range gate (gun group 0)",
+    ),
+    (
+        0x07bd2f,
+        [
+            0x44, 0x0f, 0x2f, 0x05, 0x79, 0x8b, 0x2d, 0x00, 0x0f, 0x87, 0xc8, 0x01, 0x00, 0x00,
+        ],
+        0x07bf05,
+        "AiWeaponController small-caliber range gate (gun group 1)",
+    ),
+];
+const GROUND_SMALL_CALIBER_STOLEN: usize = 14;
+
+/// `garrisons.ground.firing_range` and the native small-caliber cap, as `f32` bits.
 static GROUND_FIRE_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
+static NATIVE_SMALL_CALIBER_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
 static GROUND_FIRE_RANGE_LOGGED: AtomicUsize = AtomicUsize::new(0);
+static GROUND_SMALL_CALIBER_LOGGED: AtomicUsize = AtomicUsize::new(0);
 
 fn report_hook_panic(site: &str) {
     if !LOGGED_HOOK_PANIC.swap(true, Ordering::Relaxed) {
@@ -305,7 +332,7 @@ pub unsafe fn install(pools: ResolvedPools) -> Result<usize, String> {
 
     if let Some(range) = pools.ground_firing_range {
         install_ground_fire_range_hooks(module, &mut session, range)?;
-        installed_count += 2;
+        installed_count += 4;
     }
 
     if pools.sg_edited || pools.sg_budget.is_some() {
@@ -738,7 +765,32 @@ unsafe fn install_ground_fire_range_hooks(
     range: f32,
 ) -> Result<(), String> {
     let native = native_ground_fire_range().unwrap_or(700.0);
+    let native_small = native_small_caliber_range().unwrap_or(1500.0);
     GROUND_FIRE_RANGE_BITS.store(range.to_bits(), Ordering::Relaxed);
+    NATIVE_SMALL_CALIBER_RANGE_BITS.store(native_small.to_bits(), Ordering::Relaxed);
+
+    for (rva, guard, skip_rva, label) in GROUND_SMALL_CALIBER_SITES {
+        let site = verify_site_bytes(module, rva, &guard, label)?;
+        let skip_target = module.resolve_rva(skip_rva).map_err(|e| e.to_string())?;
+        let mut tramp = Trampoline::new();
+        // `MOV RCX, RDI` passes the creature so the callback can check ground mode;
+        // `MOVAPS XMM10, XMM0` keeps the returned cap.
+        tramp.preserved_call(
+            detour_ground_small_caliber_range as *const (),
+            &[0x48, 0x89, 0xF9],
+            &[0x41, 0x0F, 0x28, 0xD0],
+            ReturnType::Xmm0,
+        );
+        tramp.bytes(&[0x45, 0x0F, 0x2F, 0xC2]); // COMISS XMM8, XMM10
+        let skip = tramp.new_label();
+        tramp.jump_if(Condition::Above, skip);
+        tramp.absolute_jump(site + GROUND_SMALL_CALIBER_STOLEN);
+        tramp.bind(skip).map_err(|e| e.to_string())?;
+        tramp.absolute_jump(skip_target);
+        session
+            .detour_trampoline(site, GROUND_SMALL_CALIBER_STOLEN, tramp)
+            .map_err(|e| e.to_string())?;
+    }
 
     for (rva, guard, skip_rva, label) in GROUND_FIRE_RANGE_SITES {
         let site = verify_site_bytes(module, rva, &guard, label)?;
@@ -764,7 +816,7 @@ unsafe fn install_ground_fire_range_hooks(
             .map_err(|e| e.to_string())?;
     }
     log::info!(
-        "hf_hee: garrisons.ground.firing_range {range} for ground-defense units (native cap {native})"
+        "hf_hee: garrisons.ground.firing_range {range} for ground-defense units (native caps {native} ground / {native_small} small-caliber)"
     );
     Ok(())
 }
@@ -783,6 +835,27 @@ unsafe extern "C" fn detour_ground_fire_range() -> f32 {
         log::info!("hf_hee: ground firing range gate -> {configured}");
     }
     configured
+}
+
+/// Returns the small-caliber gun-range cap for `creature`: the configured value
+/// while it is in ground mode, the native `1500.0` for every other AI creature.
+///
+/// This gate is not behind the ground-mode check, so the detour has to test
+/// `Body + 0x228` itself; ships keep the native rule.
+unsafe extern "C" fn detour_ground_small_caliber_range(
+    creature: *mut crate::native::Creature,
+) -> f32 {
+    let native = f32::from_bits(NATIVE_SMALL_CALIBER_RANGE_BITS.load(Ordering::Relaxed));
+    let configured = f32::from_bits(GROUND_FIRE_RANGE_BITS.load(Ordering::Relaxed));
+    // SAFETY: `creature` is the live `Creature*` in `RDI` at both gate sites;
+    // `read_checked` validates the page before the byte read.
+    let ground = unsafe { read_checked::<u8>(creature as usize + CREATURE_GROUND_MODE_OFFSET) }
+        .is_some_and(|flag| flag != 0);
+    let cap = if ground { configured } else { native };
+    if GROUND_SMALL_CALIBER_LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
+        log::info!("hf_hee: small-caliber range gate -> {cap} (ground {ground})");
+    }
+    cap
 }
 
 /// Clones the design for this city's ground-defense sites. The native preview

@@ -68,6 +68,15 @@ pub unsafe fn native_ground_fire_range() -> Option<f32> {
     read_checked::<f32>(GROUND_FIRE_RANGE_CONSTANT)
 }
 
+/// `AiWeaponController`'s small-caliber cap (`1500.0f`), compared at
+/// `0x14007ba5e` (gun group 0) and `0x14007bd2f` (group 1).
+pub const SMALL_CALIBER_RANGE_CONSTANT: usize = 0x1_4035_48b0;
+
+/// Reads the native small-caliber gun-range cap, or `None` when unreadable.
+pub unsafe fn native_small_caliber_range() -> Option<f32> {
+    read_checked::<f32>(SMALL_CALIBER_RANGE_CONSTANT)
+}
+
 /// `Escadra` child-property list head (`Node::children` at `+0x100`).
 const ESCADRA_CHILDREN_HEAD_OFFSET: usize = 0x100;
 
@@ -225,8 +234,8 @@ pub unsafe fn ground_defense_weapon_snapshot(creature: *mut Creature) -> Option<
 /// `Creature` target link (`field14_0xaf8`) and world position (`+0x1840`).
 const CREATURE_TARGET_LINK_OFFSET: usize = 0xaf8;
 const CREATURE_WORLD_POS_OFFSET: usize = 0x1840;
-/// `Body` ground-defense flag (`+0x228`) and first AA gun list (`+0x13a8`).
-const CREATURE_GROUND_MODE_OFFSET: usize = 0x228;
+/// `Body` ground-defense flag (`+0x228`), set only by `AADefense_Constructor`.
+pub const CREATURE_GROUND_MODE_OFFSET: usize = 0x228;
 const CREATURE_GUNS0_OFFSET: usize = 0x13a8;
 
 /// Seats a newly spawned city AA vehicle using the same gear-pose and terrain

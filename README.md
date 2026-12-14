@@ -146,9 +146,11 @@ whatever the guns' own range is. `firing_range` overrides that cap for ground-de
 * The key is optional. Without it nothing is patched and the game's own value is used.
 * The value is a JSON number in map units, clamped to `0`–`20000`. `0` means the units never
   fire; a malformed value is logged and ignored.
-* It applies to every ground-defense unit, including vanilla `Runner`. Each gun still has to pass
-  its own range and angle checks, so a long `firing_range` does not make short-range guns reach
-  further than they normally would.
+* It applies to every ground-defense unit, including vanilla `Runner`, and it also replaces the
+  native 1500-unit cap that small-caliber guns (caliber 10 and below, such as the 57 mm battery)
+  hit while you are zoomed out. Ships keep both native rules.
+* Each gun still has to pass its own range and angle checks, so a long `firing_range` does not make
+  short-range guns reach further than they normally would.
 
 ---
 
@@ -421,7 +423,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.4.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.5.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -429,6 +431,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.13.5**: `garrisons.ground.firing_range` now also overrides the native 1500-unit small-caliber cap for ground-defense units, so it is the real ceiling for their guns. Ships keep the native rule.
 * **v0.13.4**: Simplified the ground-defense city key to a hash of the battle location's name. The profile scan, position matching and diagnostics from v0.13.2/v0.13.3 are gone; cities that share a name share a design.
 * **v0.13.3**: The ground-defense city key is now a hash of the city's name and position instead of any id. The game regenerates in-memory `Location` ids on every city load, so an id-based key could not be stable across save reloads.
 * **v0.13.2**: Ground-defense design key now falls back to a hash of the battle location's name when no profile city matches, and logs the battle location plus the first profile cities once so a failed match can be diagnosed.
