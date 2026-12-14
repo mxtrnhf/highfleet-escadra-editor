@@ -89,6 +89,64 @@ list.
 
 ---
 
+## Ground units (`garrisons.ground`)
+
+City ground defenses are not a ship pool: the game hard-codes the design `Runner` for every
+ground-defense slot, and a city only stores how many slots it has (`Location.m_aad`).
+`garrisons.ground` replaces the design, one per city, without changing the slot count.
+
+```json
+{
+  "garrisons": {
+    "ground": { "add": ["Titan", "Grumble"], "firing_range": 2000 }
+  }
+}
+```
+
+### The pool
+
+* `add`, `remove` and `replace` work as in every other pool, and entries accept bare names, custom
+  designs from `ship_dirs`, `@groups`, path-qualified entries and `*` / `?` wildcards.
+* The list starts empty, so `add` and `replace` both choose the designs to use. `Runner` is only
+  the fallback when the pool is empty or a design cannot be loaded.
+* The pool does not create extra slots. Raise `Location.m_aad` in the save for more.
+
+### Which design a city gets
+
+HEE picks one design per city from a hash of the city's name, and every slot in that city uses it —
+which is what the native precombat preview expects, since it clones a single design for the whole
+card row. The choice is the same in the preview, in the battle, on retries and after reloading the
+campaign. Ids are deliberately not used: the game regenerates them on every city load. Cities that
+share a name (the `HIDDEN` ones) share a design.
+
+### What a ground design needs
+
+Any design HEE can resolve works; there is no name whitelist. In battle the vehicle is seated on the
+terrain with its gear deployed and aimed through the native AA gun controller.
+
+The game's own launcher object wants more: a design with ammo, a gun, a generator and at least two
+`MDL_WHEEL_01` parts. Wheel-less designs such as `Titan` never satisfy that, so they stay on HEE's
+gun path and do not get the launcher's own missile shots. Base a custom design on `Runner`, `Titan`
+or `Grumble` to keep those parts.
+
+### Gun range (`firing_range`)
+
+Natively a ground unit's guns stop at **700** units whatever the guns are. `firing_range` sets the
+range for ground-defense units; without the key nothing is patched and the game keeps its own
+values.
+
+* A JSON number in map units, clamped to `0`–`20000`. `0` means the units never fire; a malformed
+  value is logged and ignored.
+* For ground units it replaces four native limits: the 700-unit ground cap, the 1500-unit cap on
+  guns of caliber 10 and below while zoomed out, the per-caliber reach table (37/57 mm 800,
+  100/130 mm 1500, 180/203/305 mm 3000, 500 with AP loaded), and the 700-unit cap in the
+  aircraft/missile branch. Reach and the aircraft branch use `max(native, firing_range)`, so a
+  long-range gun is never shortened.
+* Ships keep every native rule; the overrides apply only while a creature is in ground mode.
+* Guns still have to pass their own angle and magazine checks.
+
+---
+
 ## The 8 spawn pools
 
 | Pool | What it controls | Optional sub-fields |
@@ -96,61 +154,13 @@ list.
 | `strikegroups` | Roaming & endgame Strike Groups | `flagships_normal`, `flagships_hard`, `fill_normal`, `fill_hard`, `missile_escorts`, `carrier_escorts`, `khiva_extra`, `endgame_rider`, `count`, `budget`, `sprinkle`, `extra_escort` |
 | `tactical_air` | City aircraft tactical groups & SG carrier escorts | `count`, `ship_count`, `extra_escort` |
 | `tactical_missile` | City missile tactical groups & SG missile riders | `ships`, `escorts`, `sg_missile`, `endgame_rider`, `count`, `ship_count`, `extra_escort` |
-| `garrisons` | City ship garrisons and tactical ground defenses | `campaign`, `endgame`, `ground`, `city_budget_multiplier`, `include_in_shipworks` *(bool, mirrors ship roster edits into `shipworks`)* |
+| `garrisons` | City ship garrisons and tactical ground defenses | `campaign`, `endgame`, `ground` *(see [Ground units](#ground-units-garrisonsground))*, `city_budget_multiplier`, `include_in_shipworks` *(bool, mirrors ship roster edits into `shipworks`)* |
 | `tarkhans` | Named Tarkhan personal ships & Khiva finale flagships | `campaign`, `tier0`, `tier1`, `tier2`, `tier3`, `tier4` |
 | `mercs` | Mercenary `FOR_HIRE`, Nuclear War `FOR_JOIN`, `ASK_REINFORCE` | `hire`, `city_budget_multiplier` (paid stock only), `endgame`, `reinforcements`, `reinforcements_tier0`, `extra_escort` (paid stock only) |
 | `traders` | Trade Convoys *(flat `add`/`remove` edits escorts safely)* | `ships` *(prize hulls, auto-marked capturable `m_prize = 1`)*, `escorts`, `escorts_hard`, `count` |
 | `shipworks` | Shipworks `TEST` combat opponents *(flat `add` auto-classifies by stats)* | `small`, `mid`, `large`, `carrier` |
 
 Where a roster sub-pool supports top-level inheritance, its own `replace`/`remove`/`add` overrides the category's edits. `extra_escort` is always a separate pool, not a roster override.
-
-### Ground units in garrisons
-
-```json
-{
-  "garrisons": {
-    "add": ["MyCorvette"],
-    "ground": { "add": ["Grumble", "MyGroundVehicle"] }
-  }
-}
-```
-
-`garrisons.add` edits the normal ship roster. `garrisons.ground` sets the separate
-ground-defense pool. Its list starts empty, so `add` and `replace` both choose the
-designs to use; `Runner` is only the fallback when the pool is empty or a design
-cannot be loaded. Custom `.seria` files use the normal `ship_dirs` lookup.
-
-Each city picks one design from the pool from a hash of its name, so the choice
-survives re-entering combat and reloading the campaign, and every slot in that
-city uses it, matching the native model where the precombat preview clones a
-single design and copies it to each card. The choice is stable across retries and
-identical in the preview and the battle. With `["Titan", "Grumble"]`, different
-cities get different vehicles. In
-battle the vehicles sit on the terrain with their gear deployed and use the native
-AA vehicle gun AI. The pool does not create extra slots; raise `Location.m_aad` for
-more.
-
-#### Ground gun range (`firing_range`)
-
-Natively, `AiWeaponController` refuses to fire a ground unit's guns beyond **700** units,
-whatever the guns' own range is. `firing_range` overrides that cap for ground-defense units:
-
-```json
-{
-  "garrisons": {
-    "ground": { "add": ["Titan", "Grumble"], "firing_range": 2500 }
-  }
-}
-```
-
-* The key is optional. Without it nothing is patched and the game's own value is used.
-* The value is a JSON number in map units, clamped to `0`–`20000`. `0` means the units never
-  fire; a malformed value is logged and ignored.
-* It applies to every ground-defense unit, including vanilla `Runner`, and it also replaces the
-  native 1500-unit cap that small-caliber guns (caliber 10 and below, such as the 57 mm battery)
-  hit while you are zoomed out. Ships keep both native rules.
-* Each gun still has to pass its own range and angle checks, so a long `firing_range` does not make
-  short-range guns reach further than they normally would.
 
 ---
 
