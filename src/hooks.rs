@@ -59,7 +59,7 @@ use patchy::{Condition, PatchSession, ProcessModule, ReturnType, Trampoline};
 use crate::config::{ShipCount, MAX_COMBAT_BUDGET};
 use crate::native::{
     assign_existing_escadra_string, clear_game_string_vec, create_escadra_from_ships,
-    destroy_game_string_vec, game_string_vec_len, get_profile, ground_defense_city_id,
+    destroy_game_string_vec, game_string_vec_len, get_profile, ground_defense_city_key,
     ground_defense_weapon_snapshot, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
     init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
     lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
@@ -797,9 +797,9 @@ unsafe fn clone_ground_design(
     // SAFETY: This is the original clone target at both Steam 1.163 call sites.
     let clone_design: CloneShipDesignAndInitFn = std::mem::transmute(FN_CLONE_SHIP_DESIGN_AND_INIT);
     let chosen = catch_unwind(AssertUnwindSafe(|| {
-        let city_id = ground_defense_city_id()?;
+        let city = ground_defense_city_key()?;
         let entries = &RESOLVED_POOLS.get()?.garrisons_ground;
-        let hash = city_id ^ (city_id >> 32);
+        let hash = city.key ^ (city.key >> 32);
         let start = (hash as usize).checked_rem(entries.len())?;
         for entry in entries.iter().cycle().skip(start).take(entries.len()) {
             let name = entry.c_name.as_ptr();
@@ -807,7 +807,10 @@ unsafe fn clone_ground_design(
                 let cloned = clone_design(name, alignment, fuel_fraction, prize);
                 if cloned != 0 {
                     log::info!(
-                        "hf_hee: ground defense for city {city_id:#x}: {}",
+                        "hf_hee: ground defense for city {:?} ({} key {:#x}): {}",
+                        city.name,
+                        city.source,
+                        city.key,
                         entry.name
                     );
                     return Some(cloned);
