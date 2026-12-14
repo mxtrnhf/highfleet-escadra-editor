@@ -95,6 +95,14 @@ pub unsafe fn get_profile() -> usize {
 
 /// Returns the saved ID of the city supplying ground-defense slots to this battle.
 ///
+/// The battle `Location` at `BATTLE_LOCATION_GLOBAL` (`CURRENT_LOCATION`, set by
+/// `LoadCity?` `0x14026361c` from `city + 0x340`) is rebuilt on every city load, so
+/// its own `Node::id` is **not** the saved city ID and changes between combats —
+/// hashing it made the chosen ground design differ from one combat load to the next
+/// at the same city. Match the battle location to the profile city at the same
+/// position (or, failing that, the same name) and return that city's saved ID, which
+/// is what `profile.seria` stores.
+///
 /// # Safety
 /// Call on the game thread at the ground-defense clone sites. On the city branch
 /// those callers have already read `m_aad` through the same live Location pointer.
@@ -106,7 +114,66 @@ pub unsafe fn ground_defense_city_id() -> Option<u64> {
     if location == 0 {
         return None;
     }
+    if let Some(saved_id) = profile_city_id_for_battle_location(location) {
+        return Some(saved_id);
+    }
     read_checked::<u64>(location + offset_of!(Node, id))
+}
+
+/// Finds the profile city matching a battle `Location*` by position, then by name.
+unsafe fn profile_city_id_for_battle_location(battle_location: usize) -> Option<u64> {
+    const POSITION_TOLERANCE: f32 = 1.0;
+    const MAX_PROFILE_CITIES: usize = 4096;
+
+    let profile = get_profile();
+    if profile == 0 {
+        return None;
+    }
+    let begin = read_checked::<usize>(profile + PROFILE_LOCATIONS_OFFSET)?;
+    let end = read_checked::<usize>(profile + PROFILE_LOCATIONS_OFFSET + 8)?;
+    if begin == 0 || end < begin {
+        return None;
+    }
+    let slots = ((end - begin) / 8).min(MAX_PROFILE_CITIES);
+
+    let battle_pos = read_checked::<Vec2>(battle_location + LOCATION_POS_OFFSET);
+    for i in 0..slots {
+        let city = read_checked::<usize>(begin + i * 8).unwrap_or(0);
+        if city == 0 {
+            continue;
+        }
+        let Some(position) = read_checked::<Vec2>(city + LOCATION_POS_OFFSET) else {
+            continue;
+        };
+        let same_position = battle_pos.is_some_and(|battle| {
+            (position.x - battle.x).abs() <= POSITION_TOLERANCE
+                && (position.y - battle.y).abs() <= POSITION_TOLERANCE
+        });
+        if same_position {
+            if let Some(id) = read_checked::<u64>(city + offset_of!(Node, id)) {
+                return Some(id);
+            }
+        }
+    }
+
+    // Position did not match (a rebuilt battle location can carry a different
+    // one): fall back to the city name, which is stable across loads.
+    let battle_name = read_escadra_string_lossy(battle_location + NODE_NAME_OFFSET)?;
+    for i in 0..slots {
+        let city = read_checked::<usize>(begin + i * 8).unwrap_or(0);
+        if city == 0 {
+            continue;
+        }
+        let Some(name) = read_escadra_string_lossy(city + NODE_NAME_OFFSET) else {
+            continue;
+        };
+        if name == battle_name {
+            if let Some(id) = read_checked::<u64>(city + offset_of!(Node, id)) {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 /// Prepares a kind-2 AA vehicle for the shared aim/fire tail.

@@ -120,8 +120,9 @@ ground-defense pool. Its list starts empty, so `add` and `replace` both choose t
 designs to use; `Runner` is only the fallback when the pool is empty or a design
 cannot be loaded. Custom `.seria` files use the normal `ship_dirs` lookup.
 
-Each city picks one design from the pool from its saved ID, and every slot in
-that city uses it, matching the native model where the precombat preview clones a
+Each city picks one design from the pool from its saved ID (the profile city at
+that position, so the choice survives reloading the campaign and re-entering
+combat), and every slot in that city uses it, matching the native model where the precombat preview clones a
 single design and copies it to each card. The choice is stable across retries and
 identical in the preview and the battle. With `["Titan", "Grumble"]`, different
 cities get different vehicles. In
@@ -420,7 +421,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.0.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.1.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -428,6 +429,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.13.1**: Fixed ground-defense designs changing between combat loads at the same city. HEE hashed the battle location's runtime ID, which is rebuilt on every city load; it now resolves the profile city by position (then name) and hashes that city's saved ID.
 * **v0.13.0**: Added the optional `garrisons.ground.firing_range` key, overriding the native 700-unit gun-range cap for ground-defense units (clamped to 0–20000; absent keeps the game value).
 * **v0.12.0**: Added the top-level `flagship` list, which marks any design as a flagship by writing `m_flagship=true` into its `.seria` file at startup (bare names, `@groups`, path-qualified entries, and wildcards).
 * **v0.11.5**: Use one stable design per city so the preview, battle, and retries always agree, and fix the weapon-state log fields.
