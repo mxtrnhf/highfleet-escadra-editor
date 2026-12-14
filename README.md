@@ -120,9 +120,9 @@ ground-defense pool. Its list starts empty, so `add` and `replace` both choose t
 designs to use; `Runner` is only the fallback when the pool is empty or a design
 cannot be loaded. Custom `.seria` files use the normal `ship_dirs` lookup.
 
-Each city picks one design from the pool from a hash of its name and position,
-so the choice survives re-entering combat and reloading the campaign, and every
-slot in that city uses it, matching the native model where the precombat preview clones a
+Each city picks one design from the pool from a hash of its name, so the choice
+survives re-entering combat and reloading the campaign, and every slot in that
+city uses it, matching the native model where the precombat preview clones a
 single design and copies it to each card. The choice is stable across retries and
 identical in the preview and the battle. With `["Titan", "Grumble"]`, different
 cities get different vehicles. In
@@ -421,7 +421,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.3.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.4.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -429,6 +429,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.13.4**: Simplified the ground-defense city key to a hash of the battle location's name. The profile scan, position matching and diagnostics from v0.13.2/v0.13.3 are gone; cities that share a name share a design.
 * **v0.13.3**: The ground-defense city key is now a hash of the city's name and position instead of any id. The game regenerates in-memory `Location` ids on every city load, so an id-based key could not be stable across save reloads.
 * **v0.13.2**: Ground-defense design key now falls back to a hash of the battle location's name when no profile city matches, and logs the battle location plus the first profile cities once so a failed match can be diagnosed.
 * **v0.13.1**: Fixed ground-defense designs changing between combat loads at the same city. HEE hashed the battle location's runtime ID, which is rebuilt on every city load; it now resolves the profile city by position (then name) and hashes that city's saved ID.
