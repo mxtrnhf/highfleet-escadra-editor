@@ -14,6 +14,7 @@
 highfleet_mod_api::export_logger!();
 
 mod config;
+mod flagship;
 mod hooks;
 mod native;
 mod pool_math;
@@ -57,6 +58,7 @@ unsafe extern "C" fn init() -> bool {
     }
 
     pools::log_summary(&config);
+    flagship::apply(&config);
     let resolved = ResolvedPools::from_config(&config);
 
     match hooks::install(resolved) {

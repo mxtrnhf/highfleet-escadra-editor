@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{
     parse_budget, parse_city_budget_multiplier, parse_count_field, parse_extra_escort,
@@ -221,6 +221,96 @@ impl<'a> DesignExpansionContext<'a> {
             })
             .collect()
     }
+}
+
+/// Resolves `escadra.json` design tokens (`@groups`, path-qualified entries, and
+/// `*` / `?` wildcards) to concrete `.seria` files on disk.
+///
+/// A bare name follows HEE's runtime lookup order: vanilla `Objects/Designs/`
+/// first (that is what `LIB_SHIPS` loads at startup), then `ship_dirs` in config
+/// order. A path-qualified token names its own directory. Every resolved file
+/// appears once; unresolved tokens are logged and skipped.
+pub fn resolve_design_files(config: &Config, raw_items: &[String]) -> Vec<PathBuf> {
+    const VANILLA_DESIGNS_DIR: &str = "Objects/Designs";
+
+    let mut ctx = DesignExpansionContext::new(config);
+    let mut tokens = Vec::new();
+    ctx.expand_groups(raw_items, &mut HashSet::new(), &mut tokens);
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for token in tokens {
+        let norm = token.replace('\\', "/");
+        let mut matched: Vec<PathBuf> = Vec::new();
+
+        if let Some((raw_dir, raw_file)) = norm.rsplit_once('/') {
+            let dir = raw_dir.trim_end_matches('/');
+            let pat = strip_seria_suffix(raw_file.trim());
+            let pat = if pat.is_empty() { "*" } else { pat };
+            if !dir.is_empty() {
+                ctx.register_dir(dir);
+            }
+            if has_wildcard(pat) {
+                let stems = scan_seria_stems(dir, pat);
+                if stems.is_empty() {
+                    log::warn!("hf_hee: wildcard \"{token}\" matched 0 .seria files");
+                }
+                matched.extend(stems.into_iter().map(|stem| seria_path(dir, &stem)));
+            } else {
+                let path = seria_path(dir, pat);
+                if path.is_file() {
+                    matched.push(path);
+                } else {
+                    log::error!("hf_hee: design file {} not found", path.display());
+                }
+            }
+        } else {
+            let pat = strip_seria_suffix(&norm);
+            if has_wildcard(pat) {
+                let mut stems_seen: HashSet<String> = HashSet::new();
+                let dirs = ctx
+                    .ship_dirs
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(VANILLA_DESIGNS_DIR));
+                for dir in dirs {
+                    for stem in scan_seria_stems(dir, pat) {
+                        if stems_seen.insert(stem.clone()) {
+                            matched.push(seria_path(dir, &stem));
+                        }
+                    }
+                }
+                matched.sort();
+                if matched.is_empty() {
+                    log::warn!("hf_hee: wildcard \"{token}\" matched 0 .seria files");
+                }
+            } else {
+                let dirs = std::iter::once(VANILLA_DESIGNS_DIR)
+                    .chain(ctx.ship_dirs.iter().map(String::as_str));
+                let found = dirs
+                    .map(|dir| seria_path(dir, pat))
+                    .find(|path| path.is_file());
+                match found {
+                    Some(path) => matched.push(path),
+                    None => log::error!(
+                        "hf_hee: ship design {pat:?} not found in {VANILLA_DESIGNS_DIR}/ or {:?}",
+                        ctx.ship_dirs
+                    ),
+                }
+            }
+        }
+
+        for path in matched {
+            if seen.insert(path.clone()) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn seria_path(dir: &str, stem: &str) -> PathBuf {
+    Path::new(dir).join(format!("{stem}.seria"))
 }
 
 /// Pre-sanitized ship design entry with both its UTF-8 name and a null-terminated

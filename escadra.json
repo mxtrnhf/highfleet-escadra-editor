@@ -5,6 +5,7 @@
     "Ships"
   ],
   "groups": {},
+  "flagship": [],
   "strikegroups": {
     "remove": [],
     "add": []

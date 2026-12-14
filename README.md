@@ -58,6 +58,37 @@ To avoid copying long ship lists across multiple pools:
 
 ---
 
+## Flagships (`flagship`)
+
+HighFleet reads a design's flagship flag from `m_flagship=true` in its `.seria` file. Only
+`Sevastopol` and `Varyag` ship with it in vanilla, and the game clears the flag whenever a design
+is loaded through Shipworks, so an edited flagship silently stops being one.
+
+`"flagship"` is a top-level list of designs that HEE marks as flagships by writing
+`m_flagship=true` into their `.seria` files at startup. Nothing is hard-coded and no game memory is
+patched: remove a name from the list and the flag simply is not rewritten.
+
+```json
+{
+  "flagship": ["Moral", "@my_flagships", "Modloader/ships/flagships/*"]
+}
+```
+
+* Entries use the same tokens as any `add` list: bare names, custom designs from `ship_dirs`,
+  `@groups`, path-qualified entries, and `*` / `?` wildcards.
+* A bare name resolves to `Objects/Designs/<name>.seria` first, then to `ship_dirs` in order.
+* Only files that need it are rewritten (a design that already says `m_flagship=true` is left
+  untouched), and the write goes through a temporary file so an interrupted run cannot truncate a
+  design.
+* The flag only affects future loads: start the game again after adding a name, and reload the
+  design in Shipworks only if you want to see the star in the same session.
+
+What the flag does in game (Steam 1.163): the ship card shows the flagship star, a fleet with no
+flagship triggers the `TUTORIAL_NOFLAGSHIP` state, and flagships are skipped in one dialog's choice
+list.
+
+---
+
 ## The 8 spawn pools
 
 | Pool | What it controls | Optional sub-fields |
@@ -369,7 +400,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.11.5.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.12.0.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -377,6 +408,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.12.0**: Added the top-level `flagship` list, which marks any design as a flagship by writing `m_flagship=true` into its `.seria` file at startup (bare names, `@groups`, path-qualified entries, and wildcards).
 * **v0.11.5**: Use one stable design per city so the preview, battle, and retries always agree, and fix the weapon-state log fields.
 * **v0.11.4**: Index ground slots by the native battle spawn count so retries keep the same designs, and log each vehicle's first weapon state.
 * **v0.11.3**: Give ground vehicles the weapon-mount facing link that the native aim/fire controller requires, so they fire after deploying.

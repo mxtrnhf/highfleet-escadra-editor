@@ -221,6 +221,11 @@ pub struct Config {
     /// Named ship lists reusable via `"@group_name"` in any `add`, `remove`, or `replace`.
     #[serde(default)]
     pub groups: BTreeMap<String, Vec<String>>,
+    /// Ship designs marked as flagships (`m_flagship=true` written into their
+    /// `.seria` files at startup). Accepts the same tokens as any `add` list:
+    /// bare names, `@groups`, path-qualified entries, and `*` / `?` wildcards.
+    #[serde(default)]
+    pub flagship: Vec<String>,
     /// Roaming & Endgame Strike Groups (`Endgame_BuildEscadra` `0x2077c0`).
     pub strikegroups: StrikeGroupsConfig,
     /// Aircraft Tactical Groups (`somethingSpawnShips` `chanceA` `0x205925`).
@@ -249,6 +254,7 @@ impl Default for Config {
             enabled: true,
             ship_dirs: default_ship_dirs(),
             groups: BTreeMap::new(),
+            flagship: Vec::new(),
             strikegroups: StrikeGroupsConfig {
                 sprinkle: default_sprinkle(),
                 ..StrikeGroupsConfig::default()
