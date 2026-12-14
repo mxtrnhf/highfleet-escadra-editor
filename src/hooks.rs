@@ -51,7 +51,7 @@
 
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use patchy::{Condition, PatchSession, ProcessModule, ReturnType, Trampoline};
@@ -63,11 +63,12 @@ use crate::native::{
     ground_defense_weapon_snapshot, hge_rand_float, hge_rand_int, init_custom_ship_dirs,
     init_uninitialized_escadra_string_cstr, is_endwar, is_far_from_ur_or_hard, is_hard_mode,
     lookup_design_convoy_stats, lookup_design_creature, lookup_design_shipworks_stats,
-    lookup_design_strength, mark_first_matching_ship_as_prize, prepare_ground_defense_ai,
-    push_game_string, read_checked, resolve_ship_library_for_name, seat_ground_defense,
-    truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString, RawStringVec, Vec2,
-    FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET, LOCATION_KIND_STATE_OFFSET,
-    NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET, SCENARIO_GROUND_DEFENSE_MODE,
+    lookup_design_strength, mark_first_matching_ship_as_prize, native_ground_fire_range,
+    prepare_ground_defense_ai, push_game_string, read_checked, resolve_ship_library_for_name,
+    seat_ground_defense, truncate_game_string_vec, CloneShipDesignAndInitFn, RawEscadraString,
+    RawStringVec, Vec2, FN_CLONE_SHIP_DESIGN_AND_INIT, LOCATION_FLAG_OFFSET,
+    LOCATION_KIND_STATE_OFFSET, NPC_SHIP_FIRST_OFFSET, PROFILE_LOCATIONS_OFFSET,
+    SCENARIO_GROUND_DEFENSE_MODE,
 };
 use crate::pool_math::{
     classify_shipworks_bucket, convoy_can_support_escort, roll_spawn_ships_indices,
@@ -233,6 +234,31 @@ const AI_GROUND_SKIP_RVA: usize = 0x0739e9;
 const AI_GROUND_RETURN_RVA: usize = 0x073b71;
 const AI_GROUND_FIRE_RVA: usize = 0x073b90;
 
+// `AiWeaponController` (`0x14007a8d0`) ground-mode gun-range gates. Both sites
+// are `COMISS XMM8, XMM10` (`45 0f 2f c2`) + `JA rel32` (10 bytes), where `XMM8`
+// is the target distance and `XMM10` the 700.0 cap from `0x140352840`:
+// `0x14007ba29` checks `Body + 0x228` (ground mode) for gun group 0 and
+// `0x14007bcfa` does the same for group 1.
+const GROUND_FIRE_RANGE_SITES: [(usize, [u8; 10], usize, &str); 2] = [
+    (
+        0x07ba32,
+        [0x45, 0x0f, 0x2f, 0xc2, 0x0f, 0x87, 0xff, 0x01, 0x00, 0x00],
+        0x07bc3b,
+        "AiWeaponController ground range gate (gun group 0)",
+    ),
+    (
+        0x07bd03,
+        [0x45, 0x0f, 0x2f, 0xc2, 0x0f, 0x87, 0xf8, 0x01, 0x00, 0x00],
+        0x07bf05,
+        "AiWeaponController ground range gate (gun group 1)",
+    ),
+];
+const GROUND_FIRE_RANGE_STOLEN: usize = 10;
+
+/// `garrisons.ground.firing_range`, stored as `f32` bits.
+static GROUND_FIRE_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
+static GROUND_FIRE_RANGE_LOGGED: AtomicUsize = AtomicUsize::new(0);
+
 fn report_hook_panic(site: &str) {
     if !LOGGED_HOOK_PANIC.swap(true, Ordering::Relaxed) {
         log::error!("hf_hee: caught panic in {site} detour; falling back safely");
@@ -275,6 +301,11 @@ pub unsafe fn install(pools: ResolvedPools) -> Result<usize, String> {
     if !pools.garrisons_ground.is_empty() {
         install_ground_defense_hooks(module, &mut session)?;
         installed_count += 4;
+    }
+
+    if let Some(range) = pools.ground_firing_range {
+        install_ground_fire_range_hooks(module, &mut session, range)?;
+        installed_count += 2;
     }
 
     if pools.sg_edited || pools.sg_budget.is_some() {
@@ -691,6 +722,67 @@ unsafe extern "C" fn seat_ground_defense_callback(creature: *mut crate::native::
     if catch_unwind(AssertUnwindSafe(|| seat_ground_defense(creature))).is_err() {
         report_hook_panic("ground defense placement");
     }
+}
+
+/// Replaces both ground-mode gun-range gates in `AiWeaponController` with the
+/// configured cap for ground-defense creatures.
+///
+/// # Safety
+/// Install only in the verified Steam 1.163 executable; both sites are the
+/// 10-byte `COMISS XMM8, XMM10` + `JA rel32` pair guarded above, `RDI` holds the
+/// live `Creature*`, and `XMM10` is only used for this cap between
+/// `0x14007b92f` and the function epilogue.
+unsafe fn install_ground_fire_range_hooks(
+    module: ProcessModule,
+    session: &mut PatchSession,
+    range: f32,
+) -> Result<(), String> {
+    let native = native_ground_fire_range().unwrap_or(700.0);
+    GROUND_FIRE_RANGE_BITS.store(range.to_bits(), Ordering::Relaxed);
+
+    for (rva, guard, skip_rva, label) in GROUND_FIRE_RANGE_SITES {
+        let site = verify_site_bytes(module, rva, &guard, label)?;
+        let skip_target = module.resolve_rva(skip_rva).map_err(|e| e.to_string())?;
+        let mut tramp = Trampoline::new();
+        // `MOVAPS XMM10, XMM0` keeps the returned cap. `XMM10` is not saved by
+        // `preserved_call`, and every other volatile register is restored before
+        // the stolen compare runs.
+        tramp.preserved_call(
+            detour_ground_fire_range as *const (),
+            &[],
+            &[0x41, 0x0F, 0x28, 0xD0],
+            ReturnType::Xmm0,
+        );
+        tramp.bytes(&[0x45, 0x0F, 0x2F, 0xC2]); // COMISS XMM8, XMM10
+        let skip = tramp.new_label();
+        tramp.jump_if(Condition::Above, skip);
+        tramp.absolute_jump(site + GROUND_FIRE_RANGE_STOLEN);
+        tramp.bind(skip).map_err(|e| e.to_string())?;
+        tramp.absolute_jump(skip_target);
+        session
+            .detour_trampoline(site, GROUND_FIRE_RANGE_STOLEN, tramp)
+            .map_err(|e| e.to_string())?;
+    }
+    log::info!(
+        "hf_hee: garrisons.ground.firing_range {range} for ground-defense units (native cap {native})"
+    );
+    Ok(())
+}
+
+/// Returns the configured gun-range cap for the creature reaching the gate.
+///
+/// Both gate sites are only reached while `Body + 0x228` (ground mode) is set, and
+/// `AADefense_Constructor` (`0x14000504a`) is the only writer of that flag — it is
+/// not a serialized property, so a design file cannot set it. Every creature that
+/// reaches the gate is therefore a ground-defense unit, including the ones the
+/// native `AADefense_Update` state machine has already moved from AI kind `2` to
+/// kind `3` after deployment.
+unsafe extern "C" fn detour_ground_fire_range() -> f32 {
+    let configured = f32::from_bits(GROUND_FIRE_RANGE_BITS.load(Ordering::Relaxed));
+    if GROUND_FIRE_RANGE_LOGGED.fetch_add(1, Ordering::Relaxed) < 4 {
+        log::info!("hf_hee: ground firing range gate -> {configured}");
+    }
+    configured
 }
 
 /// Clones the design for this city's ground-defense sites. The native preview

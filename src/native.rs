@@ -59,6 +59,15 @@ pub const CREATURE_FUEL_TOTAL_OFFSET: usize = offset_of!(Creature, fuel);
 pub const CREATURE_FUEL_CAPACITY_OFFSET: usize = offset_of!(Creature, fuel_capacity);
 pub const CREATURE_FUEL_NEED_CR_OFFSET: usize = 0x1650;
 
+/// `AiWeaponController`'s ground-mode gun-range cap (`700.0f`), loaded into
+/// `XMM10` at `0x14007b92f` and compared at `0x14007ba32` / `0x14007bd03`.
+pub const GROUND_FIRE_RANGE_CONSTANT: usize = 0x1_4035_2840;
+
+/// Reads the native ground-mode gun-range cap, or `None` when unreadable.
+pub unsafe fn native_ground_fire_range() -> Option<f32> {
+    read_checked::<f32>(GROUND_FIRE_RANGE_CONSTANT)
+}
+
 /// `Escadra` child-property list head (`Node::children` at `+0x100`).
 const ESCADRA_CHILDREN_HEAD_OFFSET: usize = 0x100;
 

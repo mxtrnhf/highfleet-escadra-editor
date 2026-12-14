@@ -509,7 +509,7 @@ pub struct GarrisonsConfig {
     pub endgame: Option<PoolConfig>,
     /// Tactical ground-defense designs for existing city slots (`Location::m_aad`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ground: Option<PoolConfig>,
+    pub ground: Option<GroundConfig>,
     /// Optional auto-sync into Shipworks `TEST` combat (`Fleet_BuildShopOffer`).
     /// Defaults to `false` because top-level `"shipworks"` controls `TEST` directly.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -518,12 +518,13 @@ pub struct GarrisonsConfig {
 
 impl GarrisonsConfig {
     pub fn summary(&self) -> String {
+        let ground_pool = self.ground.as_ref().map(|ground| ground.pool.clone());
         let mut s = summarize_with_subs(
             &self.base,
             &[
                 ("campaign", &self.campaign),
                 ("endgame", &self.endgame),
-                ("ground", &self.ground),
+                ("ground", &ground_pool),
             ],
         );
         if self.include_in_shipworks {
@@ -531,6 +532,48 @@ impl GarrisonsConfig {
         }
         s
     }
+}
+
+/// City ground-defense settings: the design pool plus the optional gun-range override.
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+pub struct GroundConfig {
+    #[serde(flatten)]
+    pub pool: PoolConfig,
+    /// Optional gun-range cap for ground-defense units, in map units.
+    /// Absent keeps the native `AiWeaponController` cap (700.0 at `0x140352840`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firing_range: Option<serde_json::Value>,
+}
+
+/// Bounds for `garrisons.ground.firing_range`. `0` disables firing; the upper
+/// bound is far beyond any weapon's own range gate, so it only rejects nonsense.
+pub const MIN_GROUND_FIRING_RANGE: f32 = 0.0;
+pub const MAX_GROUND_FIRING_RANGE: f32 = 20_000.0;
+
+/// Reads `garrisons.ground.firing_range`, clamping it into
+/// `[MIN_GROUND_FIRING_RANGE, MAX_GROUND_FIRING_RANGE]`. A malformed value is
+/// logged and ignored, leaving the native cap in place.
+pub fn parse_ground_firing_range(path: &str, field: Option<&serde_json::Value>) -> Option<f32> {
+    let field = field?;
+    let Some(value) = field.as_f64() else {
+        log::error!(
+            "hf_hee: bad {path}.firing_range = {field}; expected a number between {MIN_GROUND_FIRING_RANGE} and {MAX_GROUND_FIRING_RANGE}"
+        );
+        return None;
+    };
+    if !value.is_finite() {
+        log::error!("hf_hee: bad {path}.firing_range = {field}; expected a finite number");
+        return None;
+    }
+    let range = (value as f32).clamp(MIN_GROUND_FIRING_RANGE, MAX_GROUND_FIRING_RANGE);
+    if f64::from(range) != value {
+        log::warn!(
+            "hf_hee: {path}.firing_range = {value} clamped to {range} (allowed {MIN_GROUND_FIRING_RANGE}..={MAX_GROUND_FIRING_RANGE})"
+        );
+    }
+    log::info!("hf_hee: {path}.firing_range -> {range} (native cap 700)");
+    Some(range)
 }
 
 #[derive(Deserialize, Serialize, Default)]

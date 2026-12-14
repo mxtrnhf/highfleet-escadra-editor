@@ -129,6 +129,26 @@ battle the vehicles sit on the terrain with their gear deployed and use the nati
 AA vehicle gun AI. The pool does not create extra slots; raise `Location.m_aad` for
 more.
 
+#### Ground gun range (`firing_range`)
+
+Natively, `AiWeaponController` refuses to fire a ground unit's guns beyond **700** units,
+whatever the guns' own range is. `firing_range` overrides that cap for ground-defense units:
+
+```json
+{
+  "garrisons": {
+    "ground": { "add": ["Titan", "Grumble"], "firing_range": 2500 }
+  }
+}
+```
+
+* The key is optional. Without it nothing is patched and the game's own value is used.
+* The value is a JSON number in map units, clamped to `0`–`20000`. `0` means the units never
+  fire; a malformed value is logged and ignored.
+* It applies to every ground-defense unit, including vanilla `Runner`. Each gun still has to pass
+  its own range and angle checks, so a long `firing_range` does not make short-range guns reach
+  further than they normally would.
+
 ---
 
 ## Extra escorts (`extra_escort`)
@@ -400,7 +420,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.12.0.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.0.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -408,6 +428,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.13.0**: Added the optional `garrisons.ground.firing_range` key, overriding the native 700-unit gun-range cap for ground-defense units (clamped to 0–20000; absent keeps the game value).
 * **v0.12.0**: Added the top-level `flagship` list, which marks any design as a flagship by writing `m_flagship=true` into its `.seria` file at startup (bare names, `@groups`, path-qualified entries, and wildcards).
 * **v0.11.5**: Use one stable design per city so the preview, battle, and retries always agree, and fix the weapon-state log fields.
 * **v0.11.4**: Index ground slots by the native battle spawn count so retries keep the same designs, and log each vehicle's first weapon state.

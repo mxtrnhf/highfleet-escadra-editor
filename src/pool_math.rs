@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{
     parse_budget, parse_city_budget_multiplier, parse_count_field, parse_extra_escort,
-    parse_ship_count, Config, CountOp, PoolConfig, ShipCount, ShipworksConfig,
+    parse_ground_firing_range, parse_ship_count, Config, CountOp, PoolConfig, ShipCount,
+    ShipworksConfig,
 };
 use crate::native::DesignConvoyStats;
 use crate::pools;
@@ -403,6 +404,9 @@ pub struct ResolvedPools {
     pub garrisons_campaign: Vec<PoolEntry>,
     pub garrisons_endgame: Vec<PoolEntry>,
     pub garrisons_ground: Vec<PoolEntry>,
+    /// `garrisons.ground.firing_range`: gun-range cap for ground-defense units.
+    /// `None` keeps the native `AiWeaponController` cap.
+    pub ground_firing_range: Option<f32>,
     pub mercs_cities_campaign: Vec<PoolEntry>,
     pub mercs_cities_endgame: Vec<PoolEntry>,
     pub pool_1_dead: Vec<PoolEntry>,
@@ -858,11 +862,19 @@ impl ResolvedPools {
             .garrisons
             .ground
             .as_ref()
-            .filter(|ground| !ground.is_empty())
+            .filter(|ground| !ground.pool.is_empty())
             // Ground designs are explicit: Runner is only the fallback when the
             // pool is empty or a chosen design cannot be loaded.
-            .map(|ground| resolve_pool_with_ctx(&[], ground, &mut ctx))
+            .map(|ground| resolve_pool_with_ctx(&[], &ground.pool, &mut ctx))
             .unwrap_or_default();
+        let ground_firing_range = parse_ground_firing_range(
+            "garrisons.ground",
+            config
+                .garrisons
+                .ground
+                .as_ref()
+                .and_then(|ground| ground.firing_range.as_ref()),
+        );
         let mercs_cities_campaign = resolve_pool_with_ctx(
             pools::VANILLA_MERCS_CITIES_CAMPAIGN,
             mercs_hire_cfg,
@@ -954,6 +966,7 @@ impl ResolvedPools {
             garrisons_campaign,
             garrisons_endgame,
             garrisons_ground,
+            ground_firing_range,
             mercs_cities_campaign,
             mercs_cities_endgame,
             pool_1_dead,
@@ -1030,6 +1043,7 @@ impl ResolvedPools {
             || self.sg_sprinkle
             || self.tactical_air_count_op.is_some()
             || self.tactical_missile_count_op.is_some()
+            || self.ground_firing_range.is_some()
     }
 
     pub fn needs_spawn_hook(&self) -> bool {
