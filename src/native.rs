@@ -94,6 +94,11 @@ pub unsafe fn get_profile() -> usize {
 }
 
 /// Stable per-city key used to choose a ground-defense design.
+///
+/// The key is derived from the city's name and position, never from an id: the
+/// 2026-12-14 16:25 log shows the in-memory `Location` ids are regenerated on
+/// every city load (GABBATHA was logged with five different ids in one run, and
+/// none of them match `profile.seria`), while the name and position stay put.
 pub struct GroundCityKey {
     /// Value hashed into the pool index; stable across city loads for one city.
     pub key: u64,
@@ -113,14 +118,30 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Hashes a city name and its rounded position, so the key survives id
+/// regeneration and still separates cities that share a name (the `HIDDEN` ones).
+fn city_key(name: &str, position: Option<Vec2>) -> u64 {
+    let mut bytes = Vec::with_capacity(name.len() + 17);
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.push(b'|');
+    match position {
+        Some(position) => {
+            bytes.extend_from_slice(&(position.x.round() as i64).to_le_bytes());
+            bytes.extend_from_slice(&(position.y.round() as i64).to_le_bytes());
+        }
+        None => bytes.extend_from_slice(b"nopos"),
+    }
+    fnv1a64(&bytes)
+}
+
 /// Returns the stable key of the city supplying ground-defense slots to this battle.
 ///
 /// The battle `Location` at `BATTLE_LOCATION_GLOBAL` (`CURRENT_LOCATION`, set by
-/// `LoadCity?` `0x14026361c` from `city + 0x340`) is rebuilt on every city load, so
-/// its own `Node::id` changes between combats at the same city. The key is taken
-/// from the first source that is stable across loads: the saved ID of the profile
-/// city at the same position, then of the profile city with the same name, then a
-/// hash of the battle location's own name, and only as a last resort its id.
+/// `LoadCity?` `0x14026361c` from `city + 0x340`) is rebuilt on every city load and
+/// the in-memory `Location` ids are regenerated with it, so no id is stable. The
+/// key is a hash of the city name and position, taken from the profile city at the
+/// same position, then the profile city with the same name, then the battle
+/// location itself; only when no name can be read does it fall back to the id.
 ///
 /// # Safety
 /// Call on the game thread at the ground-defense clone sites. On the city branch
@@ -138,26 +159,30 @@ pub unsafe fn ground_defense_city_key() -> Option<GroundCityKey> {
     let battle_id = read_checked::<u64>(location + offset_of!(Node, id)).unwrap_or(0);
     let battle_pos = read_checked::<Vec2>(location + LOCATION_POS_OFFSET);
 
-    if let Some((id, _)) = profile_city_for_battle_location(location, MatchBy::Position) {
+    if let Some((city_name, city_pos)) =
+        profile_city_for_battle_location(location, MatchBy::Position)
+    {
         log_ground_city_diagnostic(&name, battle_pos, battle_id, "profile position");
         return Some(GroundCityKey {
-            key: id,
+            key: city_key(&city_name, city_pos),
             name,
             source: "profile position",
         });
     }
     if !name.is_empty() {
-        if let Some((id, _)) = profile_city_for_battle_location(location, MatchBy::Name) {
+        if let Some((city_name, city_pos)) =
+            profile_city_for_battle_location(location, MatchBy::Name)
+        {
             log_ground_city_diagnostic(&name, battle_pos, battle_id, "profile name");
             return Some(GroundCityKey {
-                key: id,
+                key: city_key(&city_name, city_pos),
                 name,
                 source: "profile name",
             });
         }
         log_ground_city_diagnostic(&name, battle_pos, battle_id, "battle name");
         return Some(GroundCityKey {
-            key: fnv1a64(name.as_bytes()),
+            key: city_key(&name, battle_pos),
             name,
             source: "battle name",
         });
@@ -180,7 +205,7 @@ enum MatchBy {
 unsafe fn profile_city_for_battle_location(
     battle_location: usize,
     how: MatchBy,
-) -> Option<(u64, String)> {
+) -> Option<(String, Option<Vec2>)> {
     const POSITION_TOLERANCE: f32 = 1.0;
     const MAX_PROFILE_CITIES: usize = 4096;
 
@@ -222,10 +247,9 @@ unsafe fn profile_city_for_battle_location(
         if !matches {
             continue;
         }
-        if let Some(id) = read_checked::<u64>(city + offset_of!(Node, id)) {
-            let city_name = read_escadra_string_lossy(city + NODE_NAME_OFFSET).unwrap_or_default();
-            return Some((id, city_name));
-        }
+        let city_name = read_escadra_string_lossy(city + NODE_NAME_OFFSET).unwrap_or_default();
+        let city_pos = read_checked::<Vec2>(city + LOCATION_POS_OFFSET);
+        return Some((city_name, city_pos));
     }
     None
 }
