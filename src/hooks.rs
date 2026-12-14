@@ -280,6 +280,52 @@ const GROUND_SMALL_CALIBER_SITES: [(usize, [u8; 14], usize, &str); 2] = [
 ];
 const GROUND_SMALL_CALIBER_STOLEN: usize = 14;
 
+// `AiWeaponController` reach gates: `COMISS XMM8, XMM1` + `JA rel32` (10 bytes),
+// where `XMM1` is the gun group's reach (`creature +0x1838` / `+0x183c`, doubled
+// when zoomed out). The reach comes from a caliber table (37/57 mm 800, 100/130 mm
+// 1500, 180/203/305 mm 3000, 500 with AP), so it sits below `firing_range` for
+// small guns. Ground units get `max(reach, firing_range)`.
+const GROUND_REACH_SITES: [(usize, [u8; 10], usize, usize, &str); 2] = [
+    (
+        0x07ba84,
+        [0x44, 0x0f, 0x2f, 0xc1, 0x0f, 0x87, 0xad, 0x01, 0x00, 0x00],
+        0x07ba8e,
+        0x07bc3b,
+        "AiWeaponController reach gate (gun group 0)",
+    ),
+    (
+        0x07bd55,
+        [0x44, 0x0f, 0x2f, 0xc1, 0x0f, 0x87, 0xa6, 0x01, 0x00, 0x00],
+        0x07bd5f,
+        0x07bf05,
+        "AiWeaponController reach gate (gun group 1)",
+    ),
+];
+const GROUND_REACH_STOLEN: usize = 10;
+
+// Aircraft / missile branch (`0x14007aa2d..0x14007af56`): `CMP byte ptr
+// [RDI+0x228], R13B` + `JE` + `MOVAPS XMM9, XMM6` (13 bytes) forces the range `R`
+// in `XMM6` to 700 for ground units. Ground units get `max(R, firing_range)`.
+const GROUND_AIRCRAFT_RANGE_SITES: [(usize, [u8; 13], usize, &str); 2] = [
+    (
+        0x07ac72,
+        [
+            0x44, 0x38, 0xaf, 0x28, 0x02, 0x00, 0x00, 0x74, 0x04, 0x41, 0x0f, 0x28, 0xf1,
+        ],
+        0x07ac7f,
+        "AiWeaponController aircraft range (gun group 0)",
+    ),
+    (
+        0x07ae4f,
+        [
+            0x44, 0x38, 0xaf, 0x28, 0x02, 0x00, 0x00, 0x74, 0x04, 0x41, 0x0f, 0x28, 0xf1,
+        ],
+        0x07ae5c,
+        "AiWeaponController aircraft range (gun group 1)",
+    ),
+];
+const GROUND_AIRCRAFT_RANGE_STOLEN: usize = 13;
+
 /// `garrisons.ground.firing_range` and the native small-caliber cap, as `f32` bits.
 static GROUND_FIRE_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
 static NATIVE_SMALL_CALIBER_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
@@ -332,7 +378,7 @@ pub unsafe fn install(pools: ResolvedPools) -> Result<usize, String> {
 
     if let Some(range) = pools.ground_firing_range {
         install_ground_fire_range_hooks(module, &mut session, range)?;
-        installed_count += 4;
+        installed_count += 8;
     }
 
     if pools.sg_edited || pools.sg_budget.is_some() {
@@ -778,7 +824,7 @@ unsafe fn install_ground_fire_range_hooks(
         tramp.preserved_call(
             detour_ground_small_caliber_range as *const (),
             &[0x48, 0x89, 0xF9],
-            &[0x41, 0x0F, 0x28, 0xD0],
+            &[0x44, 0x0F, 0x28, 0xD0],
             ReturnType::Xmm0,
         );
         tramp.bytes(&[0x45, 0x0F, 0x2F, 0xC2]); // COMISS XMM8, XMM10
@@ -792,17 +838,76 @@ unsafe fn install_ground_fire_range_hooks(
             .map_err(|e| e.to_string())?;
     }
 
+    for (rva, guard, continue_rva, skip_rva, label) in GROUND_REACH_SITES {
+        let site = verify_site_bytes(module, rva, &guard, label)?;
+        let continue_target = module
+            .resolve_rva(continue_rva)
+            .map_err(|e| e.to_string())?;
+        let skip_target = module.resolve_rva(skip_rva).map_err(|e| e.to_string())?;
+        let mut tramp = Trampoline::new();
+        // `MAXSS XMM10, [RSP+0x30]` (`f3 44 0f 5f 54 24 30`) raises the returned
+        // cap to the native limit saved by `preserved_call`, so a long-reach gun
+        // is never shortened. `XMM1` itself is restored by the call.
+        tramp.preserved_call(
+            detour_ground_fire_range as *const (),
+            &[],
+            &[0xF3, 0x44, 0x0F, 0x5F, 0x54, 0x24, 0x30],
+            ReturnType::Xmm0,
+        );
+        tramp.bytes(&[0x80, 0xBF, 0x28, 0x02, 0x00, 0x00, 0x00]); // CMP byte ptr [RDI+0x228], 0
+        let native_limit = tramp.new_label();
+        tramp.jump_if(Condition::Equal, native_limit);
+        tramp.bytes(&[0x41, 0x0F, 0x28, 0xCA]); // MOVAPS XMM1, XMM10
+        tramp.bind(native_limit).map_err(|e| e.to_string())?;
+        tramp.bytes(&[0x44, 0x0F, 0x2F, 0xC1]); // COMISS XMM8, XMM1
+        let skip = tramp.new_label();
+        tramp.jump_if(Condition::Above, skip);
+        tramp.absolute_jump(continue_target);
+        tramp.bind(skip).map_err(|e| e.to_string())?;
+        tramp.absolute_jump(skip_target);
+        session
+            .detour_trampoline(site, GROUND_REACH_STOLEN, tramp)
+            .map_err(|e| e.to_string())?;
+    }
+
+    for (rva, guard, continue_rva, label) in GROUND_AIRCRAFT_RANGE_SITES {
+        let site = verify_site_bytes(module, rva, &guard, label)?;
+        let continue_target = module
+            .resolve_rva(continue_rva)
+            .map_err(|e| e.to_string())?;
+        let mut tramp = Trampoline::new();
+        // `XMM6` holds the computed range and is callee-saved, so it survives the
+        // call; the stolen ground test decides whether to raise it.
+        tramp.preserved_call(
+            detour_ground_fire_range as *const (),
+            &[],
+            &[0x44, 0x0F, 0x28, 0xD0],
+            ReturnType::Xmm0,
+        );
+        tramp.bytes(&[0x44, 0x38, 0xAF, 0x28, 0x02, 0x00, 0x00]); // CMP byte ptr [RDI+0x228], R13B
+        let native_range = tramp.new_label();
+        tramp.jump_if(Condition::Equal, native_range);
+        tramp.bytes(&[0xF3, 0x41, 0x0F, 0x5F, 0xF2]); // MAXSS XMM6, XMM10
+        tramp.bind(native_range).map_err(|e| e.to_string())?;
+        tramp.absolute_jump(continue_target);
+        session
+            .detour_trampoline(site, GROUND_AIRCRAFT_RANGE_STOLEN, tramp)
+            .map_err(|e| e.to_string())?;
+    }
+
     for (rva, guard, skip_rva, label) in GROUND_FIRE_RANGE_SITES {
         let site = verify_site_bytes(module, rva, &guard, label)?;
         let skip_target = module.resolve_rva(skip_rva).map_err(|e| e.to_string())?;
         let mut tramp = Trampoline::new();
-        // `MOVAPS XMM10, XMM0` keeps the returned cap. `XMM10` is not saved by
-        // `preserved_call`, and every other volatile register is restored before
-        // the stolen compare runs.
+        // `MOVAPS XMM10, XMM0` (`44 0f 28 d0`) keeps the returned cap. `XMM10` is
+        // not saved by `preserved_call`, and every other volatile register is
+        // restored before the stolen compare runs. The encoding matters: `41 0f
+        // 28 d0` is `MOVAPS XMM2, XMM8`, which v0.13.0-v0.13.5 shipped by mistake
+        // and left `XMM10` on the native 700.
         tramp.preserved_call(
             detour_ground_fire_range as *const (),
             &[],
-            &[0x41, 0x0F, 0x28, 0xD0],
+            &[0x44, 0x0F, 0x28, 0xD0],
             ReturnType::Xmm0,
         );
         tramp.bytes(&[0x45, 0x0F, 0x2F, 0xC2]); // COMISS XMM8, XMM10

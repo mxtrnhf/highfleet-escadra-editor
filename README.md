@@ -423,7 +423,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 ## Build & install
 
 * Build: `cargo xwin build --release --target x86_64-pc-windows-msvc`
-* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.5.dll`.
+* Install: copy `target/x86_64-pc-windows-msvc/release/hf_hee.dll` to `<game dir>/Modloader/mods/hf_hee_v<version>.dll` (remove older `hf_hee_v*.dll`). Latest: `hf_hee_v0.13.6.dll`.
 * Release packs: include `README.md` and `HEE_Manual.pdf` alongside the DLL so users have the `escadra.json` reference.
 * Config: `Modloader/config/escadra.json` is auto-created on first run if missing. Existing configs load without changes.
 
@@ -431,6 +431,7 @@ A full `"this game is mine and I will play with MY ships"` overhaul using
 
 ## Changelog
 
+* **v0.13.6**: Fixed `firing_range`: the detours moved the wrong register (`41 0f 28 d0` is `MOVAPS XMM2, XMM8`, not `MOVAPS XMM10, XMM0`), so the native 700 cap stayed in place in v0.13.0-v0.13.5. The override now also covers the gun-reach gate and the aircraft/missile branch, both of which force ground units back to short range.
 * **v0.13.5**: `garrisons.ground.firing_range` now also overrides the native 1500-unit small-caliber cap for ground-defense units, so it is the real ceiling for their guns. Ships keep the native rule.
 * **v0.13.4**: Simplified the ground-defense city key to a hash of the battle location's name. The profile scan, position matching and diagnostics from v0.13.2/v0.13.3 are gone; cities that share a name share a design.
 * **v0.13.3**: The ground-defense city key is now a hash of the city's name and position instead of any id. The game regenerates in-memory `Location` ids on every city load, so an id-based key could not be stable across save reloads.
